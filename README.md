@@ -34,9 +34,21 @@ npx pnpm@12.15.0 build
 npx pnpm@12.15.0 inject
 ```
 
+On a Mac, use Vesktop instead of `inject` (see below). Discord's Mac app moved its files in late 2026, and patching the new layout breaks Discord's code signature, so macOS refuses to open it ("Discord is damaged and can't be opened"). It's tracked in [Vencord#4866](https://github.com/Vendicated/Vencord/issues/4866).
+
 `inject` asks which Discord install to patch. Fully quit Discord first (Cmd+Q on a Mac, not just closing the window), then open it again afterwards. On macOS your terminal may need App Management permission (System Settings > Privacy & Security) to modify Discord.app.
 
 Then in Discord: Settings > Vencord > Plugins, search for DiscordDigest, and turn it on.
+
+### With Vesktop
+
+[Vesktop](https://vesktop.dev) is Vencord's own Discord app, with Vencord built in. It doesn't patch anything, so Discord updates and code signing don't affect it.
+
+1. Install Vesktop and log in.
+2. Settings > Vesktop Settings > Open Developer Settings > Vencord Location, and pick the `dist` folder inside your Vencord clone. Run `npx pnpm@12.15.0 build` first so it exists.
+3. Restart Vesktop, then turn on DiscordDigest in Settings > Vencord > Plugins.
+
+After that, rebuilding and restarting Vesktop is all an update takes.
 
 To update later, `git pull` in both folders and run the build again. Discord picks up the new build after a restart (Cmd+R reloads the renderer, but changes to `native.ts` need a full restart).
 
