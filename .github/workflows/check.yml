@@ -1,0 +1,58 @@
+name: Build against latest Vencord
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  # Weekly, so a breaking change in Vencord shows up even when this repo is quiet
+  schedule:
+    - cron: "0 15 * * 1"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Vencord
+        uses: actions/checkout@v4
+        with:
+          repository: Vendicated/Vencord
+          path: Vencord
+
+      - name: Check out the plugin into userplugins
+        uses: actions/checkout@v4
+        with:
+          path: Vencord/src/userplugins/discordDigest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Vencord pins its pnpm version in package.json, so use exactly that one
+      - name: Install
+        working-directory: Vencord
+        run: |
+          echo "PNPM=$(node -p 'require("./package.json").packageManager')" >> "$GITHUB_ENV"
+          npx -y "$(node -p 'require("./package.json").packageManager')" install --frozen-lockfile
+
+      - name: Type check
+        working-directory: Vencord
+        run: npx -y "$PNPM" exec tsc --noEmit
+
+      - name: Lint
+        working-directory: Vencord
+        run: |
+          cd src/userplugins/discordDigest
+          files=$(git ls-files '*.ts' '*.mjs')
+          cd ../../..
+          npx -y "$PNPM" exec oxlint --no-ignore $(printf 'src/userplugins/discordDigest/%s ' $files)
+
+      - name: Tests
+        working-directory: Vencord
+        run: node src/userplugins/discordDigest/tests/run.mjs
+
+      - name: Build
+        working-directory: Vencord
+        run: |
+          npx -y "$PNPM" build
+          grep -q DiscordDigest dist/renderer.js
+          grep -q DiscordDigest dist/patcher.js

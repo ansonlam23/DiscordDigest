@@ -1,0 +1,17 @@
+/*
+ * Vencord, a Discord client mod
+ * Copyright (c) 2026 ansonlam23
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// Stands in for @webpack/common. Tests swap globalThis.__restGet to fake Discord's API.
+export const RestAPI = {
+    get: (req: any) => (globalThis as any).__restGet(req)
+};
+
+export const ChannelStore = {
+    getChannel(id: string) {
+        if (id === "222222222222222222") return { name: "recruiting" };
+        return undefined;
+    }
+};
