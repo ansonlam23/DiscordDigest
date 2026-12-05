@@ -13,17 +13,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out Vencord
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: Vendicated/Vencord
           path: Vencord
 
       - name: Check out the plugin into userplugins
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: Vencord/src/userplugins/discordDigest
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
