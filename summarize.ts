@@ -132,6 +132,10 @@ async function ask(req: SummaryRequest, prompt: string): Promise<Summary> {
     return { text: res.text, model: res.model };
 }
 
+export function freeRequestsLeft(apiKey: string) {
+    return Native.freeRequestsLeft(apiKey);
+}
+
 // Turns [#4] and [#4, #9] into links that jump to the message. Numbers the model made up are left as plain text.
 export function linkCitations(text: string, messages: FoundMessage[], guildId: string) {
     return text.replace(/\[(#\d+(?:\s*,\s*#?\d+)*)\](?!\()/g, (_, inner: string) => {

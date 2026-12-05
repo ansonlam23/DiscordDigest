@@ -14,7 +14,7 @@ import { fetchRecent } from "./history";
 import { FoundMessage, messageDate } from "./messages";
 import { FetchError, SearchFilters, searchGuild, SearchResult } from "./search";
 import { modelList, settings } from "./settings";
-import { catchupTask, digestTask, linkCitations, splitMessage, summarize, SummaryError } from "./summarize";
+import { catchupTask, digestTask, freeRequestsLeft, linkCitations, splitMessage, summarize, SummaryError } from "./summarize";
 
 const logger = new Logger("DiscordDigest");
 
@@ -105,6 +105,9 @@ async function summarizeAndReply({ channelId, linkGuildId, messages, source, tas
     const last = messageDate(messages[messages.length - 1]);
     let footer = `-# ${plural(messages.length, "message")} from ${first} to ${last}`;
     if (summary.model) footer += ` · ${summary.model}`;
+
+    const left = await freeRequestsLeft(settings.store.apiKey);
+    if (left !== null) footer += ` · ${plural(left, "free request")} left today`;
 
     for (const part of splitMessage(`**${title}**\n${text}\n${footer}`)) {
         reply(channelId, part);

@@ -79,6 +79,24 @@ async function tryModel(apiKey: string, model: string, system: string, prompt: s
     }
 }
 
+// How many free-model requests the key has left today, or null if OpenRouter doesn't say
+export async function freeRequestsLeft(_: IpcMainInvokeEvent, apiKey: string): Promise<number | null> {
+    try {
+        const res = await fetch("https://openrouter.ai/api/v1/key", {
+            headers: { "Authorization": `Bearer ${apiKey}` },
+            signal: AbortSignal.timeout(10_000)
+        });
+        if (!res.ok) return null;
+
+        const data = await res.json();
+        const remaining = data?.data?.free_model_daily_requests?.remaining;
+        if (typeof remaining === "number") return remaining;
+        return null;
+    } catch {
+        return null;
+    }
+}
+
 function post(apiKey: string, body: object) {
     return fetch(OPENROUTER_URL, {
         method: "POST",

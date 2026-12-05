@@ -90,7 +90,7 @@ Free models come and go on OpenRouter. If the defaults stop working, pick new on
 
 ## Free tier limits
 
-OpenRouter allows 20 requests a minute and 50 a day on free models, or 1000 a day once you've bought $10 of credits at some point. A normal digest is one request. Past 200 messages it summarizes in batches of 150 and then merges them, so a 1000 message search is 8 requests.
+OpenRouter allows 20 requests a minute and 50 a day on free models, or 1000 a day once you've bought $10 of credits at some point. A normal digest is one request. Past 200 messages it summarizes in batches of 150 and then merges them, so a 1000 message search is 8 requests. The small line under each summary shows how many free requests you have left today.
 
 ## How it works
 

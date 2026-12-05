@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 
-import { complete } from "../native";
+import { complete, freeRequestsLeft } from "../native";
 
 const ev: any = null;
 let passed = 0;
@@ -17,7 +17,7 @@ async function test(name: string, fn: () => Promise<void>) {
 function fake(responses: Array<() => Response>) {
     const bodies: any[] = [];
     let i = 0;
-    globalThis.fetch = (async (_url: any, init: any) => { bodies.push({ url: _url, init, body: JSON.parse(init.body) }); return responses[Math.min(i++, responses.length - 1)](); }) as any;
+    globalThis.fetch = (async (_url: any, init: any) => { bodies.push({ url: _url, init, body: init.body && JSON.parse(init.body) }); return responses[Math.min(i++, responses.length - 1)](); }) as any;
     return bodies;
 }
 const json = (status: number, body: any, headers: Record<string, string> = {}) => () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -93,6 +93,19 @@ await test("network failure", async () => {
     const r = await complete(ev, "k", ["a", "b"], "s", "p");
     assert.equal(r.ok, false);
     assert.match(r.text, /Couldn't reach OpenRouter: TypeError: fetch failed/);
+});
+
+await test("freeRequestsLeft reads the daily counter, null otherwise", async () => {
+    const calls = fake([json(200, { data: { label: "x", free_model_daily_requests: { used: 13, limit: 50, remaining: 37 } } })]);
+    assert.equal(await freeRequestsLeft(ev, "k"), 37);
+    assert.equal(calls[0].url, "https://openrouter.ai/api/v1/key");
+    assert.equal(calls[0].init.headers.Authorization, "Bearer k");
+    fake([json(200, { data: { label: "x" } })]);
+    assert.equal(await freeRequestsLeft(ev, "k"), null);
+    fake([json(401, { error: { code: 401 } })]);
+    assert.equal(await freeRequestsLeft(ev, "k"), null);
+    globalThis.fetch = (async () => { throw new TypeError("offline"); }) as any;
+    assert.equal(await freeRequestsLeft(ev, "k"), null);
 });
 
 console.log(`\n${passed} passed`);
