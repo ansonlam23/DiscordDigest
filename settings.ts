@@ -40,6 +40,36 @@ export const settings = definePluginSettings({
             return "Pick a whole number from 1 to 40";
         }
     },
+    contextMessages: {
+        type: OptionType.NUMBER,
+        displayName: "Surrounding messages",
+        description: "/digest also reads this many messages before and after each match, so it catches replies like \"yeah it's on the 5th\" that don't repeat your search words. 0 turns it off.",
+        default: 10,
+        isValid(value: number) {
+            if (Number.isInteger(value) && value >= 0 && value <= 50) return true;
+            return "Pick a whole number from 0 to 50";
+        }
+    },
+    contextSpots: {
+        type: OptionType.NUMBER,
+        displayName: "Spots to read around",
+        description: "The most matches /digest reads around, newest first. Matches close together share one spot. Each spot is one request to Discord, about a second apart.",
+        default: 15,
+        isValid(value: number) {
+            if (Number.isInteger(value) && value >= 1 && value <= 50) return true;
+            return "Pick a whole number from 1 to 50";
+        }
+    },
+    batchSize: {
+        type: OptionType.NUMBER,
+        displayName: "Messages per AI call",
+        description: "Past this many messages, it summarizes in batches and then merges them, which uses up more of your free requests. Lower it if summaries come back cut off or confused.",
+        default: 400,
+        isValid(value: number) {
+            if (Number.isInteger(value) && value >= 50 && value <= 2000) return true;
+            return "Pick a whole number from 50 to 2000";
+        }
+    },
     citeSources: {
         type: OptionType.BOOLEAN,
         displayName: "Link sources",

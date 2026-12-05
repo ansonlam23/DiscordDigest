@@ -6,6 +6,11 @@
 
 import { ChannelStore } from "@webpack/common";
 
+// Two messages in the same channel this far apart count as separate conversations
+const CONVERSATION_GAP_MS = 3 * 60 * 60 * 1000;
+
+const REPLY_TYPE = 19;
+
 // The trimmed-down message shape that both /digest and /catchup hand to the summarizer
 export interface FoundMessage {
     id: string;
@@ -13,6 +18,14 @@ export interface FoundMessage {
     timestamp: string;
     author: string;
     content: string;
+    // Set on messages that came straight from the search, as opposed to ones pulled in around them
+    match?: boolean;
+    replyTo?: {
+        id: string;
+        // Only there when Discord sent the replied-to message along
+        author?: string;
+        content?: string;
+    };
 }
 
 // Just the fields we use from Discord's raw API message objects
@@ -21,22 +34,25 @@ export interface RawMessage {
     channel_id: string;
     timestamp: string;
     content: string;
+    type?: number;
     hit?: boolean;
     author: { username: string; };
     mentions?: { id: string; username: string; }[];
+    message_reference?: { message_id?: string; };
+    referenced_message?: RawMessage | null;
 }
 
 // Swap raw mention syntax for names so the model (and you) can read it
 export function readableContent(msg: RawMessage) {
-    let text = msg.content;
+    let text = msg.content ?? "";
 
     for (const user of msg.mentions ?? []) {
         text = text.replace(new RegExp(`<@!?${user.id}>`, "g"), `@${user.username}`);
     }
 
     text = text.replace(/<#(\d+)>/g, (match, id) => {
-        const channel = ChannelStore.getChannel(id);
-        if (channel?.name) return `#${channel.name}`;
+        const name = channelName(id);
+        if (name) return `#${name}`;
         return match;
     });
 
@@ -45,16 +61,64 @@ export function readableContent(msg: RawMessage) {
 }
 
 export function toFoundMessage(msg: RawMessage): FoundMessage {
-    return {
+    const found: FoundMessage = {
         id: msg.id,
         channelId: msg.channel_id,
         timestamp: msg.timestamp,
         author: msg.author.username,
         content: readableContent(msg)
     };
+
+    // message_reference is also used for forwards and crossposts, so check the type too
+    const replyId = msg.message_reference?.message_id;
+    if (msg.type === REPLY_TYPE && replyId) {
+        found.replyTo = { id: replyId };
+
+        const ref = msg.referenced_message;
+        if (ref?.author) {
+            found.replyTo.author = ref.author.username;
+            found.replyTo.content = readableContent(ref);
+        }
+    }
+
+    return found;
+}
+
+export function channelName(id: string): string {
+    return ChannelStore.getChannel(id)?.name ?? "";
 }
 
 // YYYY-MM-DD in your local timezone (that's what en-CA happens to format as)
 export function messageDate(msg: FoundMessage) {
     return new Date(msg.timestamp).toLocaleDateString("en-CA");
+}
+
+function time(msg: FoundMessage) {
+    return Date.parse(msg.timestamp);
+}
+
+export function sameConversation(a: FoundMessage, b: FoundMessage) {
+    if (a.channelId !== b.channelId) return false;
+    return Math.abs(time(b) - time(a)) <= CONVERSATION_GAP_MS;
+}
+
+// Splits messages into conversations (same channel, no long silence), each oldest first, oldest conversation first.
+// Search results from different channels interleave by time, and reading them that way makes it hard to tell who's replying to what.
+export function groupConversations(messages: FoundMessage[]): FoundMessage[][] {
+    const sorted = [...messages].sort((a, b) => {
+        if (a.channelId !== b.channelId) return a.channelId.localeCompare(b.channelId);
+        return time(a) - time(b);
+    });
+
+    const groups: FoundMessage[][] = [];
+    for (const msg of sorted) {
+        const current = groups[groups.length - 1];
+        if (current && sameConversation(current[current.length - 1], msg)) {
+            current.push(msg);
+        } else {
+            groups.push([msg]);
+        }
+    }
+
+    return groups.sort((a, b) => time(a[0]) - time(b[0]));
 }

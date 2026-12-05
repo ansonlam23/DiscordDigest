@@ -6,16 +6,13 @@
 
 import { PluginNative } from "@utils/types";
 
-import { FoundMessage, messageDate } from "./messages";
+import { channelName, FoundMessage, messageDate } from "./messages";
 
 const Native = VencordNative.pluginHelpers.DiscordDigest as PluginNative<typeof import("./native")>;
 
-// Past this many messages, summarize in batches and then merge the batch notes
-const CHUNK_THRESHOLD = 200;
-const CHUNK_SIZE = 150;
-
 // Nobody needs a 4000 character Nitro essay verbatim to get the gist
 const MAX_MESSAGE_CHARS = 1500;
+const REPLY_QUOTE_CHARS = 150;
 
 const DISCORD_LIMIT = 1900;
 
@@ -36,6 +33,8 @@ export interface SummaryRequest {
     apiKey: string;
     models: string[];
     cite: boolean;
+    // Past this many messages, summarize in batches and then merge the batch notes
+    batchSize: number;
     onProgress(text: string): void;
 }
 
@@ -72,48 +71,126 @@ export function catchupTask(question: string, me: string) {
         + "Keep it to short bullets and skip small talk.";
 }
 
-function formatLine(msg: FoundMessage, index: number, cite: boolean) {
-    let text = msg.content.replace(/\s*\n\s*/g, " / ");
-    if (text.length > MAX_MESSAGE_CHARS) text = text.slice(0, MAX_MESSAGE_CHARS) + "…";
+interface LineFormat {
+    cite: boolean;
+    // Whether to flag search matches, which only helps when there are other messages around them
+    marked: boolean;
+    numbers: Map<string, number>;
+}
 
-    const line = `[${messageDate(msg)}] ${msg.author}: ${text}`;
-    if (cite) return `[#${index + 1}] ${line}`;
+function oneLine(text: string, max: number) {
+    let line = text.replace(/\s*\n\s*/g, " / ");
+    if (line.length > max) line = line.slice(0, max) + "…";
     return line;
 }
 
-function lineFormat(cite: boolean) {
-    if (cite) return "one per line as [#number] [YYYY-MM-DD] username: text";
-    return "one per line as [YYYY-MM-DD] username: text";
+// "(replying to #12)" when the parent is in the set, otherwise a short quote of it if Discord sent one
+function replyNote(msg: FoundMessage, format: LineFormat) {
+    const reply = msg.replyTo;
+    if (!reply) return "";
+
+    const n = format.numbers.get(reply.id);
+    if (format.cite && n) return ` (replying to #${n})`;
+
+    if (!reply.author) return "";
+    const quoted = oneLine(reply.content ?? "", REPLY_QUOTE_CHARS);
+    if (!quoted) return ` (replying to ${reply.author})`;
+    return ` (replying to ${reply.author}: "${quoted}")`;
 }
 
-export async function summarize(messages: FoundMessage[], req: SummaryRequest): Promise<Summary> {
+function formatLine(msg: FoundMessage, format: LineFormat) {
+    let line = `[${messageDate(msg)}] ${msg.author}${replyNote(msg, format)}: ${oneLine(msg.content, MAX_MESSAGE_CHARS)}`;
+    if (format.cite) line = `[#${format.numbers.get(msg.id)}] ${line}`;
+    if (format.marked && msg.match) line = `* ${line}`;
+    return line;
+}
+
+function renderConversations(conversations: FoundMessage[][], format: LineFormat) {
+    return conversations.map(messages => {
+        let header = "---";
+        const name = channelName(messages[0].channelId);
+        if (name) header = `--- #${name}`;
+        return [header, ...messages.map(msg => formatLine(msg, format))].join("\n");
+    }).join("\n");
+}
+
+function describeFormat(format: LineFormat) {
+    let text = "They're grouped into conversations, oldest first, and each conversation starts with a --- line naming the channel. ";
+    if (format.cite) text += "One message per line: [#number] [YYYY-MM-DD] username: text.";
+    else text += "One message per line: [YYYY-MM-DD] username: text.";
+
+    if (format.marked) {
+        text += " Lines starting with * matched the search. The others are the messages around them, there so you can see replies and follow-ups. "
+            + "Use them when they're about the topic and ignore them when they aren't.";
+    }
+    return text;
+}
+
+// Fills batches conversation by conversation so a thread doesn't get cut in half. Only a conversation too big for
+// a batch of its own gets split.
+function packBatches(conversations: FoundMessage[][], size: number) {
+    const batches: FoundMessage[][][] = [];
+    let current: FoundMessage[][] = [];
+    let count = 0;
+
+    const flush = () => {
+        if (!count) return;
+        batches.push(current);
+        current = [];
+        count = 0;
+    };
+
+    for (const conversation of conversations) {
+        let rest = conversation;
+        while (rest.length) {
+            if (count + rest.length > size && rest.length <= size) flush();
+
+            const piece = rest.slice(0, size - count);
+            current.push(piece);
+            count += piece.length;
+            rest = rest.slice(piece.length);
+
+            if (count >= size) flush();
+        }
+    }
+
+    flush();
+    return batches;
+}
+
+// Takes conversations from groupConversations. Citation numbers follow conversations.flat(), so pass that same order to linkCitations.
+export async function summarize(conversations: FoundMessage[][], req: SummaryRequest): Promise<Summary> {
+    const all = conversations.flat();
+
     // Numbered across the whole set (not per batch) so citations still point at the right message after merging
-    const lines = messages.map((msg, i) => formatLine(msg, i, req.cite));
+    const numbers = new Map<string, number>();
+    all.forEach((msg, i) => numbers.set(msg.id, i + 1));
+
+    const format: LineFormat = {
+        cite: req.cite,
+        marked: all.some(msg => msg.match) && all.some(msg => !msg.match),
+        numbers
+    };
 
     let { task } = req;
     if (req.cite) task += "\n" + CITE_INSTRUCTIONS;
 
-    if (lines.length <= CHUNK_THRESHOLD) {
-        const prompt = `${req.source}, oldest first, ${lineFormat(req.cite)}.\n\n`
-            + `<messages>\n${lines.join("\n")}\n</messages>\n\n${task}`;
+    if (all.length <= req.batchSize) {
+        const prompt = `These are ${req.source}. ${describeFormat(format)}\n\n`
+            + `<messages>\n${renderConversations(conversations, format)}\n</messages>\n\n${task}`;
         return ask(req, prompt);
     }
 
-    const chunks: string[][] = [];
-    for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
-        chunks.push(lines.slice(i, i + CHUNK_SIZE));
-    }
-
-    req.onProgress(`That's a lot, so summarizing in ${chunks.length} batches and then merging them (${chunks.length + 1} model calls)...`);
+    const batches = packBatches(conversations, req.batchSize);
+    req.onProgress(`That's a lot, so summarizing in ${batches.length} batches and then merging them (${batches.length + 1} model calls)...`);
 
     let noteRules = "Keep every date, process step, reported result, and anything that contradicts something else. Bullets only.";
     if (req.cite) noteRules += " Put the [#number] of the source messages after each note.";
 
     const notes: string[] = [];
-    for (let i = 0; i < chunks.length; i++) {
-        const prompt = `This is batch ${i + 1} of ${chunks.length} of ${req.source}. `
-            + `Batches go from oldest to newest, and messages are oldest first, ${lineFormat(req.cite)}.\n\n`
-            + `<messages>\n${chunks[i].join("\n")}\n</messages>\n\n`
+    for (let i = 0; i < batches.length; i++) {
+        const prompt = `This is batch ${i + 1} of ${batches.length} of ${req.source}. Batches go from oldest to newest. ${describeFormat(format)}\n\n`
+            + `<messages>\n${renderConversations(batches[i], format)}\n</messages>\n\n`
             + `Take notes on this batch that will help with the task below once all batches are merged. ${noteRules}\n\n`
             + `The task: ${req.task}`;
 
@@ -121,7 +198,7 @@ export async function summarize(messages: FoundMessage[], req: SummaryRequest): 
         notes.push(`### Batch ${i + 1}\n${part.text}`);
     }
 
-    const prompt = `These are notes from ${chunks.length} batches of ${req.source}. Batch 1 is the oldest.\n\n`
+    const prompt = `These are notes from ${batches.length} batches of ${req.source}. Batch 1 is the oldest.\n\n`
         + `<notes>\n${notes.join("\n\n")}\n</notes>\n\n${task}`;
     return ask(req, prompt);
 }

@@ -10,9 +10,10 @@ import definePlugin from "@utils/types";
 import { CommandArgument, CommandContext } from "@vencord/discord-types";
 import { ChannelStore, SnowflakeUtils, UserStore } from "@webpack/common";
 
+import { addContext } from "./context";
 import { fetchRecent } from "./history";
-import { FoundMessage, messageDate } from "./messages";
-import { FetchError, SearchFilters, searchGuild, SearchResult } from "./search";
+import { FoundMessage, groupConversations, messageDate } from "./messages";
+import { FetchError, SearchFilters, searchTerms, splitTerms, TermResult } from "./search";
 import { modelList, settings } from "./settings";
 import { catchupTask, digestTask, freeRequestsLeft, linkCitations, splitMessage, summarize, SummaryError } from "./summarize";
 
@@ -20,12 +21,21 @@ const logger = new Logger("DiscordDigest");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_TERMS = 5;
 
 // One run at a time, so a double-run can't hammer Discord or burn through the free model quota
 let running = false;
 
+interface Gathered {
+    // Search matches, plus the messages around them when that's on
+    messages: FoundMessage[];
+    terms: TermResult[];
+    // Discord rate limited the surrounding-messages step before it finished
+    cutShort: boolean;
+}
+
 // Recent searches, so asking a follow-up question about the same query doesn't search all over again
-const searchCache = new Map<string, { at: number; result: SearchResult; }>();
+const searchCache = new Map<string, { at: number; gathered: Gathered; }>();
 
 function reply(channelId: string, content: string) {
     sendBotMessage(channelId, { content, author: { username: "DiscordDigest" } });
@@ -36,9 +46,47 @@ function idFrom(value: string) {
     return value.match(/\d{17,20}/)?.[0] ?? "";
 }
 
-function plural(n: number, word: string) {
-    if (n === 1) return `${n} ${word}`;
-    return `${n} ${word}s`;
+function plural(n: number, one: string, many = one + "s") {
+    if (n === 1) return `${n} ${one}`;
+    return `${n} ${many}`;
+}
+
+// "46 matches + 210 messages around them" for /digest, "100 messages" for /catchup
+function describeCount(messages: FoundMessage[]) {
+    const matches = messages.filter(msg => msg.match).length;
+    const around = messages.length - matches;
+
+    if (matches && around) return `${plural(matches, "match", "matches")} + ${plural(around, "message")} around them`;
+    if (matches) return plural(matches, "match", "matches");
+    return plural(messages.length, "message");
+}
+
+function dateRange(messages: FoundMessage[]) {
+    const sorted = [...messages].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    const first = messageDate(sorted[0]);
+    const last = messageDate(sorted[sorted.length - 1]);
+
+    if (first === last) return `on ${first}`;
+    return `from ${first} to ${last}`;
+}
+
+// With several alternatives, say how many each one found so you can tell which are worth keeping
+function describeMatches(found: number, terms: TermResult[]) {
+    const text = `Found ${plural(found, "match", "matches")}`;
+    if (terms.length === 1) return text + ".";
+    return `${text} (${terms.map(t => `${t.term}: ${t.found}`).join(", ")}).`;
+}
+
+function searchNotes({ terms, cutShort }: Gathered, maxPages: number) {
+    const notes: string[] = [];
+
+    for (const t of terms) {
+        if (!t.complete) notes.push(`-# Only read the newest ${maxPages * 25} of ${t.totalResults} results for "${t.term}". Raise Max search pages in settings for more.`);
+    }
+    if (cutShort) notes.push("-# Discord started rate limiting, so only the newest matches got their surrounding messages.");
+
+    if (!notes.length) return "";
+    return "\n" + notes.join("\n");
 }
 
 async function withLock(channelId: string, work: () => Promise<void>) {
@@ -89,21 +137,24 @@ interface ReplyOptions {
 async function summarizeAndReply({ channelId, linkGuildId, messages, source, task, deep, title }: ReplyOptions) {
     const cite = settings.store.citeSources;
 
-    const summary = await summarize(messages, {
+    // Citation numbers follow this order, so the links have to use it too
+    const conversations = groupConversations(messages);
+    const ordered = conversations.flat();
+
+    const summary = await summarize(conversations, {
         source,
         task,
         cite,
+        batchSize: settings.store.batchSize,
         apiKey: settings.store.apiKey,
         models: modelList(deep),
         onProgress: text => reply(channelId, text)
     });
 
     let { text } = summary;
-    if (cite) text = linkCitations(text, messages, linkGuildId);
+    if (cite) text = linkCitations(text, ordered, linkGuildId);
 
-    const first = messageDate(messages[0]);
-    const last = messageDate(messages[messages.length - 1]);
-    let footer = `-# ${plural(messages.length, "message")} from ${first} to ${last}`;
+    let footer = `-# ${describeCount(messages)} ${dateRange(messages)}`;
     if (summary.model) footer += ` · ${summary.model}`;
 
     const left = await freeRequestsLeft(settings.store.apiKey);
@@ -123,15 +174,21 @@ async function runDigest(args: CommandArgument[], ctx: CommandContext) {
         return;
     }
 
-    const query = findOption(args, "query", "").trim();
+    const terms = splitTerms(findOption(args, "query", ""));
     const question = findOption(args, "question", "").trim();
     const inChannel = idFrom(findOption(args, "channel", ""));
     const fromUser = idFrom(findOption(args, "from", ""));
     const days = Math.floor(Number(findOption(args, "days", 0)));
+    const withContext = Boolean(findOption(args, "context", true));
     const deep = Boolean(findOption(args, "deep", false));
 
-    if (!query) {
+    if (!terms.length) {
         reply(channelId, "Give /digest something to search for.");
+        return;
+    }
+
+    if (terms.length > MAX_TERMS) {
+        reply(channelId, `That's ${terms.length} searches. Keep it to ${MAX_TERMS} alternatives at a time, since each one is its own set of requests to Discord.`);
         return;
     }
 
@@ -141,12 +198,16 @@ async function runDigest(args: CommandArgument[], ctx: CommandContext) {
     }
 
     await withLock(channelId, async () => {
-        const filters: SearchFilters = { content: query, channel_id: inChannel, author_id: fromUser };
+        const { maxPages, contextSpots } = settings.store;
+        let perSide = 0;
+        if (withContext) perSide = settings.store.contextMessages;
+
+        const filters: SearchFilters = { channel_id: inChannel, author_id: fromUser };
         if (days) filters.min_id = SnowflakeUtils.fromTimestamp(Date.now() - days * DAY_MS);
 
         // What we searched for, once in Discord markup for you and once in plain text for the model
-        let shown = `**${query}**`;
-        let source = `Discord messages matching the search "${query}"`;
+        let shown = terms.map(term => `**${term}**`).join(" or ");
+        let source = `Discord messages matching the search ${terms.map(term => `"${term}"`).join(" or ")}`;
         if (inChannel) {
             shown += ` in <#${inChannel}>`;
             source += ` in #${ChannelStore.getChannel(inChannel)?.name ?? "a channel"}`;
@@ -160,35 +221,42 @@ async function runDigest(args: CommandArgument[], ctx: CommandContext) {
             source += ` from the last ${plural(days, "day")}`;
         }
 
-        const cacheKey = JSON.stringify([guildId, query.toLowerCase(), inChannel, fromUser, days, settings.store.maxPages]);
+        const cacheKey = JSON.stringify([guildId, terms.map(term => term.toLowerCase()), inChannel, fromUser, days, maxPages, perSide, contextSpots]);
         const cached = cachedSearch(cacheKey);
 
-        let result: SearchResult;
+        let gathered: Gathered;
+        let status: string;
         if (cached) {
-            result = cached.result;
+            gathered = cached.gathered;
+            const minutes = Math.max(1, Math.round((Date.now() - cached.at) / 60000));
+            status = `Reusing the search from ${minutes} min ago (${describeCount(gathered.messages)}), summarizing...`;
         } else {
             reply(channelId, `Searching for ${shown}...`);
-            result = await searchGuild(guildId, filters, settings.store.maxPages);
-            searchCache.set(cacheKey, { at: Date.now(), result });
-        }
-        const { messages, totalResults } = result;
+            const found = await searchTerms(guildId, terms, filters, maxPages);
+            gathered = { messages: found.messages, terms: found.terms, cutShort: false };
+            status = `${describeMatches(found.messages.length, found.terms)} Summarizing...`;
 
+            if (found.messages.length && perSide > 0) {
+                reply(channelId, `${describeMatches(found.messages.length, found.terms)} Reading the conversations around them...`);
+                const context = await addContext(found.messages, { perSide, maxSpots: contextSpots });
+                gathered = { messages: context.messages, terms: found.terms, cutShort: context.cutShort };
+                status = `Summarizing ${describeCount(gathered.messages)}...`;
+            }
+
+            searchCache.set(cacheKey, { at: Date.now(), gathered });
+        }
+
+        const { messages } = gathered;
         if (!messages.length) {
-            reply(channelId, `Found nothing for ${shown}. Discord search matches whole words, so try fewer or different ones.`);
+            reply(channelId, `Found nothing for ${shown}. Discord search only matches messages with every word in them, so try fewer words, or a few alternatives separated by commas.`);
             return;
         }
 
-        let status = `Got ${plural(messages.length, "message")}, summarizing...`;
-        if (totalResults > messages.length) {
-            status = `Got the newest ${messages.length} of ${totalResults} matches (raise Max search pages in settings for more), summarizing...`;
-        }
-        if (cached) {
-            const minutes = Math.max(1, Math.round((Date.now() - cached.at) / 60000));
-            status = `Reusing the search from ${minutes} min ago (${plural(messages.length, "message")}), summarizing...`;
-        }
-        reply(channelId, status);
+        reply(channelId, status + searchNotes(gathered, maxPages));
 
-        let title = `Digest: ${query}`;
+        if (messages.some(msg => !msg.match)) source += ", plus the messages around each match";
+
+        let title = `Digest: ${terms.join(", ")}`;
         if (question) title = question;
 
         await summarizeAndReply({ channelId, linkGuildId: guildId, messages, source, task: digestTask(question), deep, title });
@@ -255,7 +323,7 @@ export default definePlugin({
             options: [
                 {
                     name: "query",
-                    description: "What to search for, like you'd type in Discord's search bar",
+                    description: "What to search for. Separate alternatives with commas, like: career fair, job fair",
                     type: ApplicationCommandOptionType.STRING,
                     required: true
                 },
@@ -276,6 +344,12 @@ export default definePlugin({
                     name: "days",
                     description: "Only messages from the last this-many days",
                     type: ApplicationCommandOptionType.INTEGER,
+                    required: false
+                },
+                {
+                    name: "context",
+                    description: "Also read the messages around each match (on by default)",
+                    type: ApplicationCommandOptionType.BOOLEAN,
                     required: false
                 },
                 deepOption

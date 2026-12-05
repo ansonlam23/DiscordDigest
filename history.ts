@@ -41,11 +41,11 @@ export async function fetchRecent(channelId: string, count: number): Promise<Fou
 }
 
 async function fetchPage(channelId: string, query: Record<string, string | number>): Promise<RawMessage[]> {
-    let res = await request(channelId, query);
+    let res = await requestMessages(channelId, query);
 
     if (res.status === 429) {
         await sleep(retryAfterMs(res.body));
-        res = await request(channelId, query);
+        res = await requestMessages(channelId, query);
     }
 
     if (res.status === 429)
@@ -60,7 +60,8 @@ async function fetchPage(channelId: string, query: Record<string, string | numbe
     return res.body;
 }
 
-async function request(channelId: string, query: Record<string, string | number>): Promise<{ status: number; body: any; }> {
+// Same as in search.ts: RestAPI throws on non-2xx, and this hands those back as plain responses
+export async function requestMessages(channelId: string, query: Record<string, string | number>): Promise<{ status: number; body: any; }> {
     try {
         return await RestAPI.get({ url: `/channels/${channelId}/messages`, query });
     } catch (err: any) {
