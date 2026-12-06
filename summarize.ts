@@ -7,14 +7,13 @@
 import { PluginNative } from "@utils/types";
 
 import { channelName, FoundMessage, messageDate } from "./messages";
+import { checkStop, StopSignal } from "./stop";
 
 const Native = VencordNative.pluginHelpers.DiscordDigest as PluginNative<typeof import("./native")>;
 
 // Nobody needs a 4000 character Nitro essay verbatim to get the gist
 const MAX_MESSAGE_CHARS = 1500;
 const REPLY_QUOTE_CHARS = 150;
-
-const DISCORD_LIMIT = 1900;
 
 const SYSTEM_PROMPT = "You read messages pulled from Discord and tell the user what people said. "
     + "Only use what's in the messages and never make up details. "
@@ -36,6 +35,7 @@ export interface SummaryRequest {
     // Past this many messages, summarize in batches and then merge the batch notes
     batchSize: number;
     onProgress(text: string): void;
+    signal?: StopSignal;
 }
 
 export interface Summary {
@@ -189,6 +189,7 @@ export async function summarize(conversations: FoundMessage[][], req: SummaryReq
 
     const notes: string[] = [];
     for (let i = 0; i < batches.length; i++) {
+        checkStop(req.signal);
         const prompt = `This is batch ${i + 1} of ${batches.length} of ${req.source}. Batches go from oldest to newest. ${describeFormat(format)}\n\n`
             + `<messages>\n${renderConversations(batches[i], format)}\n</messages>\n\n`
             + `Take notes on this batch that will help with the task below once all batches are merged. ${noteRules}\n\n`
@@ -196,7 +197,10 @@ export async function summarize(conversations: FoundMessage[][], req: SummaryReq
 
         const part = await ask(req, prompt);
         notes.push(`### Batch ${i + 1}\n${part.text}`);
+        req.onProgress(`Batch ${i + 1} of ${batches.length} done`);
     }
+
+    checkStop(req.signal);
 
     const prompt = `These are notes from ${batches.length} batches of ${req.source}. Batch 1 is the oldest.\n\n`
         + `<notes>\n${notes.join("\n\n")}\n</notes>\n\n${task}`;
@@ -224,28 +228,4 @@ export function linkCitations(text: string, messages: FoundMessage[], guildId: s
         });
         return links.filter(Boolean).join(" ");
     });
-}
-
-// Discord caps messages at 2000 characters, so break on line boundaries where possible
-export function splitMessage(text: string) {
-    const parts: string[] = [];
-    let current = "";
-
-    for (const line of text.split("\n")) {
-        if (current && current.length + line.length + 1 > DISCORD_LIMIT) {
-            parts.push(current.trimEnd());
-            current = "";
-        }
-
-        let rest = line;
-        while (rest.length > DISCORD_LIMIT) {
-            parts.push(rest.slice(0, DISCORD_LIMIT));
-            rest = rest.slice(DISCORD_LIMIT);
-        }
-
-        current += rest + "\n";
-    }
-
-    if (current.trim()) parts.push(current.trimEnd());
-    return parts;
 }

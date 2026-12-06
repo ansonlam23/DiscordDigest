@@ -10,9 +10,12 @@ import assert from "node:assert/strict";
 
 import { addContext } from "../context";
 import { fetchRecent } from "../history";
+import { checkDigest, describeCount, gatherCatchup, gatherDigest, JobConfig, summarizeGathered } from "../jobs";
+import { parseInline, parseMarkdown } from "../markdown";
 import { FoundMessage, groupConversations, readableContent, toFoundMessage } from "../messages";
 import { FetchError, searchGuild, searchTerms, splitTerms } from "../search";
-import { digestTask, linkCitations, splitMessage, summarize, SummaryError } from "../summarize";
+import { Cancelled } from "../stop";
+import { digestTask, linkCitations, summarize, SummaryError } from "../summarize";
 import { sleeps } from "./stubs/misc";
 
 const g = globalThis as any;
@@ -175,8 +178,9 @@ await test("summarize splits a conversation bigger than a batch, numbering stays
     assert.doesNotMatch(prompts[1], /\[#150\] /);
     assert.match(prompts[2], /\[#320\]/);
     assert.match(prompts[3], /### Batch 3\nnote 3/);
-    assert.equal(progress.length, 1);
+    assert.equal(progress.length, 4);
     assert.match(progress[0], /3 batches/);
+    assert.deepEqual(progress.slice(1), ["Batch 1 of 3 done", "Batch 2 of 3 done", "Batch 3 of 3 done"]);
     assert.equal(res.text, "note 4");
 });
 
@@ -324,6 +328,113 @@ await test("summarize batches whole conversations when they fit", async () => {
     assert.match(prompts[1], /\[#201\][\s\S]*\[#300\]/);
 });
 
+await test("parseInline: bold, citations, links, code, italics", () => {
+    assert.deepEqual(parseInline("**Nov 5** in the union [#3][#7, #9] see https://x.com/a. or [site](https://y.org) `code` *em* snake_case_name"), [
+        { type: "bold", children: [{ type: "text", text: "Nov 5" }] },
+        { type: "text", text: " in the union " },
+        { type: "cite", numbers: [3] },
+        { type: "cite", numbers: [7, 9] },
+        { type: "text", text: " see " },
+        { type: "link", text: "https://x.com/a", url: "https://x.com/a" },
+        { type: "text", text: ". or " },
+        { type: "link", text: "site", url: "https://y.org" },
+        { type: "text", text: " " },
+        { type: "code", text: "code" },
+        { type: "text", text: " " },
+        { type: "italic", children: [{ type: "text", text: "em" }] },
+        { type: "text", text: " snake_case_name" }
+    ]);
+    assert.deepEqual(parseInline("**When:** soon [#2]"), [
+        { type: "bold", children: [{ type: "text", text: "When:" }] },
+        { type: "text", text: " soon " },
+        { type: "cite", numbers: [2] }
+    ]);
+});
+
+await test("parseMarkdown: headings, nested and numbered lists, subtext, quotes", () => {
+    const blocks = parseMarkdown("### Dates\n- Fair is Nov 5 [#1]\n  - doors at 10\n1. Bring resumes\n\nPlain line\n-# small print\n> quoted");
+    assert.deepEqual(blocks.map(b => b.type), ["heading", "list", "paragraph", "subtext", "quote"]);
+    const list = blocks[1] as any;
+    assert.deepEqual(list.items.map((i: any) => [i.depth, i.marker]), [[0, ""], [1, ""], [0, "1."]]);
+    assert.deepEqual(list.items[0].children.at(-1), { type: "cite", numbers: [1] });
+});
+
+const jobConfig: JobConfig = { apiKey: "k", models: ["m:free"], maxPages: 1, contextMessages: 0, contextSpots: 5, batchSize: 400, cite: true };
+
+await test("checkDigest catches empty and too many terms", () => {
+    assert.equal(checkDigest({ guildId: "1", query: " , ", context: true }), "Type something to search for.");
+    assert.match(checkDigest({ guildId: "1", query: "a,b,c,d,e,f", context: true }), /Keep it to 5/);
+    assert.equal(checkDigest({ guildId: "1", query: "career fair, cfair", context: true }), "");
+});
+
+await test("gatherDigest: progress steps, notes, conversations, then cache", async () => {
+    sleeps.length = 0;
+    let calls = 0;
+    g.__restGet = async (req: any) => {
+        calls++;
+        assert.equal(req.query.author_id, "42");
+        if (req.query.content === "cfair") return { status: 200, body: { total_results: 1, messages: [[msg(2)]] } };
+        return { status: 200, body: { total_results: 40, messages: Array.from({ length: 25 }, (_, k) => [msg(30 - k)]) } };
+    };
+    const steps: string[] = [];
+    const params = { guildId: "9", query: "career fair, cfair", authorId: "42", context: false };
+    const gathered = await gatherDigest(params, jobConfig, s => steps.push(s));
+    assert.deepEqual(steps, [
+        'Searching for "career fair" or "cfair" from priya',
+        "Found 26 matches (career fair: 25, cfair: 1)"
+    ]);
+    assert.equal(gathered.kind, "digest");
+    assert.equal(gathered.messages.length, 26);
+    assert.deepEqual(gathered.messages, gathered.conversations.flat());
+    assert.match(gathered.source, /matching the search "career fair" or "cfair" sent by priya/);
+    assert.deepEqual(gathered.notes, ['Only read the newest 25 of 40 results for "career fair". Raise Max search pages in settings for more.']);
+
+    const again: string[] = [];
+    const cached = await gatherDigest(params, jobConfig, s => again.push(s));
+    assert.equal(cached, gathered);
+    assert.equal(calls, 2, "second run came from the cache");
+    assert.match(again[0], /Reusing the search from 1 min ago/);
+});
+
+await test("gatherDigest: nothing found is a readable error", async () => {
+    g.__restGet = async () => ({ status: 200, body: { total_results: 0, messages: [] } });
+    await assert.rejects(gatherDigest({ guildId: "9", query: "zzqx", context: true }, jobConfig, () => { }), (e: any) => e instanceof FetchError && /Found nothing for "zzqx"/.test(e.message));
+});
+
+await test("gatherDigest: reads around matches when context is on", async () => {
+    g.__restGet = async (req: any) => {
+        if (req.url.includes("/search")) return { status: 200, body: { total_results: 1, messages: [[msg(50)]] } };
+        return { status: 200, body: [msg(51), msg(50), msg(49)] };
+    };
+    const steps: string[] = [];
+    const gathered = await gatherDigest({ guildId: "9", query: "unique words here", context: true }, { ...jobConfig, contextMessages: 1 }, s => steps.push(s));
+    assert.deepEqual(steps.slice(2), ["Reading the conversations around them", "Added 2 messages from around them"]);
+    assert.equal(describeCount(gathered.messages), "1 match + 2 around them");
+    assert.match(gathered.source, /plus the messages around each match$/);
+});
+
+await test("a stop signal cancels between requests", async () => {
+    g.__restGet = async () => ({ status: 200, body: { total_results: 100, messages: Array.from({ length: 25 }, (_, k) => [msg(k)]) } });
+    const signal = { stopped: false };
+    const run = gatherDigest({ guildId: "9", query: "stop me", context: true }, { ...jobConfig, maxPages: 4 }, () => { signal.stopped = true; }, signal);
+    await assert.rejects(run, (e: any) => e instanceof Cancelled);
+});
+
+await test("gatherCatchup and summarizeGathered use the catch-up task", async () => {
+    g.__restGet = async () => ({ status: 200, body: [msg(3), msg(2), msg(1)] });
+    const steps: string[] = [];
+    const gathered = await gatherCatchup({ channelId: "222222222222222222", channelName: "recruiting", count: 3 }, s => steps.push(s));
+    assert.deepEqual(steps, ["Reading the last 3 messages in #recruiting", "Got 3 messages"]);
+
+    let prompt = "";
+    g.__complete = async (...args: any[]) => { prompt = args[3]; return { ok: true, text: "- caught up", model: "m:free" }; };
+    const summary = await summarizeGathered(gathered, "", jobConfig, s => steps.push(s));
+    assert.equal(summary.text, "- caught up");
+    assert.match(prompt, /Catch me \(me\) up/);
+    assert.match(prompt, /latest messages in the Discord channel #recruiting/);
+    assert.equal(steps.at(-1), "Summarizing 3 messages");
+});
+
 await test("linkCitations", () => {
     const ms = found(5);
     const out = linkCitations("- a [#1]\n- b [#2][#5]\n- c [#3, #4]\n- d [#9]\n- e [#2](already)", ms, "G");
@@ -333,18 +444,6 @@ await test("linkCitations", () => {
         "- c [#3](https://discord.com/channels/G/777/9002) [#4](https://discord.com/channels/G/777/9003)\n" +
         "- d \n" +
         "- e [#2](already)");
-});
-
-await test("splitMessage", () => {
-    assert.deepEqual(splitMessage("short"), ["short"]);
-    const lines = Array.from({ length: 100 }, (_, i) => `- bullet number ${i} ` + "x".repeat(40));
-    const parts = splitMessage(lines.join("\n"));
-    assert.ok(parts.length > 1);
-    for (const p of parts) assert.ok(p.length <= 1900, "part too long " + p.length);
-    assert.equal(parts.join("\n"), lines.join("\n"), "nothing lost, split on newlines");
-    const huge = splitMessage("intro\n" + "y".repeat(4000) + "\noutro");
-    for (const p of huge) assert.ok(p.length <= 1900);
-    assert.ok(huge.join("").replace(/\n/g, "") === "intro" + "y".repeat(4000) + "outro", "huge line content preserved");
 });
 
 console.log(`\n${passed} passed`);

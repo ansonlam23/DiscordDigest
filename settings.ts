@@ -18,6 +18,13 @@ const RETIRED_MODELS = ["google/gemma-4-31b-it:free, openrouter/free"];
 const RETIRED_DEEP_MODELS = ["nvidia/nemotron-3-ultra-550b-a55b:free, openrouter/free"];
 const RETIRED_BATCH_SIZES = [400];
 
+export interface PanelRect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
 export const settings = definePluginSettings({
     apiKey: {
         type: OptionType.STRING,
@@ -77,6 +84,11 @@ export const settings = definePluginSettings({
             if (Number.isInteger(value) && value >= 50 && value <= 2000) return true;
             return "Pick a whole number from 50 to 2000";
         }
+    },
+    // Where you left the panel. Not shown in the settings page; it's saved when you drag or resize.
+    panelRect: {
+        type: OptionType.CUSTOM,
+        default: null as PanelRect | null
     },
     citeSources: {
         type: OptionType.BOOLEAN,

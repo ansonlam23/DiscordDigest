@@ -9,18 +9,20 @@ import { RestAPI } from "@webpack/common";
 
 import { FoundMessage, RawMessage, toFoundMessage } from "./messages";
 import { FetchError, retryAfterMs } from "./search";
+import { checkStop, StopSignal } from "./stop";
 
 // Discord's max for the channel messages endpoint
 const PAGE_SIZE = 100;
 const PAGE_DELAY_MS = 1000;
 
 // Pulls the latest `count` messages from a channel, oldest first. Used by /catchup.
-export async function fetchRecent(channelId: string, count: number): Promise<FoundMessage[]> {
+export async function fetchRecent(channelId: string, count: number, signal?: StopSignal): Promise<FoundMessage[]> {
     const raw: RawMessage[] = [];
     let before = "";
 
     while (raw.length < count) {
         if (before) await sleep(PAGE_DELAY_MS);
+        checkStop(signal);
 
         const limit = Math.min(PAGE_SIZE, count - raw.length);
         const query: Record<string, string | number> = { limit };

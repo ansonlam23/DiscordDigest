@@ -15,3 +15,20 @@ export const ChannelStore = {
         return undefined;
     }
 };
+
+export const UserStore = {
+    getUser(id: string) {
+        if (id === "42") return { username: "priya" };
+        return undefined;
+    },
+    getCurrentUser() {
+        return { username: "me" };
+    }
+};
+
+// Real snowflakes encode the time; the tests only need something that sorts and round trips
+export const SnowflakeUtils = {
+    fromTimestamp(ms: number) {
+        return String(ms);
+    }
+};

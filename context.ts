@@ -9,6 +9,7 @@ import { sleep } from "@utils/misc";
 import { requestMessages } from "./history";
 import { FoundMessage, RawMessage, toFoundMessage } from "./messages";
 import { FetchError, retryAfterMs } from "./search";
+import { checkStop, StopSignal } from "./stop";
 
 const FETCH_DELAY_MS = 1000;
 // Discord's max for one channel messages request
@@ -19,6 +20,7 @@ export interface ContextOptions {
     perSide: number;
     // Most spots to read around, newest first
     maxSpots: number;
+    signal?: StopSignal;
 }
 
 export interface ContextResult {
@@ -36,7 +38,7 @@ interface Window {
 // Search only finds messages that contain the words, but the answer is often a reply like "yeah it's on the 5th".
 // So for each match, starting with the newest, read the messages around it. Matches that landed inside a spot we
 // already read are skipped, which means a busy thread about the topic costs one request instead of twenty.
-export async function addContext(matches: FoundMessage[], { perSide, maxSpots }: ContextOptions): Promise<ContextResult> {
+export async function addContext(matches: FoundMessage[], { perSide, maxSpots, signal }: ContextOptions): Promise<ContextResult> {
     const all = new Map<string, FoundMessage>();
     for (const msg of matches) all.set(msg.id, msg);
 
@@ -50,6 +52,7 @@ export async function addContext(matches: FoundMessage[], { perSide, maxSpots }:
         if (isCovered(windows, hit)) continue;
 
         if (spots > 0) await sleep(FETCH_DELAY_MS);
+        checkStop(signal);
         spots++;
 
         let page: RawMessage[];

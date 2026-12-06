@@ -8,6 +8,7 @@ import { sleep } from "@utils/misc";
 import { RestAPI } from "@webpack/common";
 
 import { FoundMessage, RawMessage, toFoundMessage } from "./messages";
+import { checkStop, StopSignal } from "./stop";
 
 const PAGE_SIZE = 25;
 const PAGE_DELAY_MS = 1500;
@@ -48,13 +49,14 @@ interface RawResponse {
     body: any;
 }
 
-export async function searchGuild(guildId: string, filters: SearchFilters, maxPages: number): Promise<SearchResult> {
+export async function searchGuild(guildId: string, filters: SearchFilters, maxPages: number, signal?: StopSignal): Promise<SearchResult> {
     const found = new Map<string, FoundMessage>();
     let totalResults = 0;
     let complete = false;
 
     for (let page = 0; page < maxPages; page++) {
         if (page > 0) await sleep(PAGE_DELAY_MS);
+        checkStop(signal);
 
         const body = await fetchPage(guildId, {
             ...withoutEmpty(filters),
@@ -88,14 +90,14 @@ export async function searchGuild(guildId: string, filters: SearchFilters, maxPa
 
 // Discord search matches every word, so "career fair" misses messages that only say "cfair".
 // This runs one search per alternative and merges them.
-export async function searchTerms(guildId: string, terms: string[], filters: SearchFilters, maxPages: number) {
+export async function searchTerms(guildId: string, terms: string[], filters: SearchFilters, maxPages: number, signal?: StopSignal) {
     const found = new Map<string, FoundMessage>();
     const results: TermResult[] = [];
 
     for (let i = 0; i < terms.length; i++) {
         if (i > 0) await sleep(PAGE_DELAY_MS);
 
-        const res = await searchGuild(guildId, { ...filters, content: terms[i] }, maxPages);
+        const res = await searchGuild(guildId, { ...filters, content: terms[i] }, maxPages, signal);
         for (const msg of res.messages) found.set(msg.id, msg);
         results.push({ term: terms[i], found: res.messages.length, totalResults: res.totalResults, complete: res.complete });
     }

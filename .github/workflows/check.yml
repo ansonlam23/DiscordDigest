@@ -42,7 +42,7 @@ jobs:
         working-directory: Vencord
         run: |
           cd src/userplugins/discordDigest
-          files=$(git ls-files '*.ts' '*.mjs')
+          files=$(git ls-files '*.ts' '*.tsx' '*.mjs')
           cd ../../..
           npx -y "$PNPM" exec oxlint --no-ignore $(printf 'src/userplugins/discordDigest/%s ' $files)
 
@@ -56,3 +56,4 @@ jobs:
           npx -y "$PNPM" build
           grep -q DiscordDigest dist/renderer.js
           grep -q DiscordDigest dist/patcher.js
+          grep -q vc-digest-panel dist/renderer.js

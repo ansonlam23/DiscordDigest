@@ -12,7 +12,7 @@ It runs on free models through [OpenRouter](https://openrouter.ai), so all you n
 /catchup count:200
 ```
 
-Replies are only visible to you (they're local messages, like Vencord's other commands), and nothing runs in the background. It only touches Discord's API when you run a command.
+Results show up in a small floating panel that only you can see. Nothing gets posted to the channel, and nothing runs in the background: it only touches Discord's API when you start a search.
 
 ## Before you install
 
@@ -58,6 +58,19 @@ To update later, `git pull` in both folders and run the build again. Discord pic
 2. Paste it into the plugin's settings (the cog next to DiscordDigest).
 3. If replies fail with something about a "data policy", go to [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy) and allow free endpoints. Most free models need it.
 
+## The panel
+
+Open it with the magnifying glass button next to the GIF and emoji buttons, or with **Cmd+Shift+S** (**Ctrl+Shift+S** on Windows and Linux). `/digest` and `/catchup` open it too.
+
+- **Search** the server you're in for a topic, with an optional question. You can also catch up on the channel you're looking at.
+- **Progress** shows as it goes (searching, matches per alternative, reading around them, summarizing), with a Cancel button.
+- **Citations** like [3] are clickable. Clicking one jumps the chat to that message and leaves the panel open, and hovering shows a preview.
+- **Follow-up questions** go in the box under the summary. They reuse the messages already found, so they cost one model request and no Discord requests.
+- **History** keeps your last 20 digests until Discord restarts.
+- **Copy** puts the summary on your clipboard with the citations turned into message links, ready to paste somewhere.
+
+Drag the header to move it and either bottom corner to resize it. It remembers where you left it. The minus button tucks it into a small tab, which keeps showing progress while a digest runs. The panel stays put while you switch servers and channels, so you can click through citations without losing it.
+
 ## Commands
 
 ### /digest
@@ -66,7 +79,7 @@ Searches the server you're in and summarizes what people said about it. It doesn
 
 It works in three steps:
 
-1. **Search.** Discord's search only returns messages that contain every word, so `career fair` misses someone who wrote "cfair". Put a few alternatives in `query`, separated by commas, and each one gets searched. The progress message says how many matches each alternative found, so you can tell which ones are pulling their weight.
+1. **Search.** Discord's search only returns messages that contain every word, so `career fair` misses someone who wrote "cfair". Put a few alternatives in `query`, separated by commas, and each one gets searched. The panel shows how many matches each alternative found, so you can tell which ones are pulling their weight.
 2. **Read around each match.** The answer is often a reply that doesn't repeat the search words, like "yeah it's in the union ballroom this year". So for each match it also reads the 10 messages before and after it. It starts with the newest matches, and matches close together share one read, so a long thread about the topic costs one request. It reads around up to 15 spots by default.
 3. **Summarize.** Messages get grouped into conversations by channel, with the actual matches flagged, so the model can tell the hits from the chatter around them. Replies keep track of which message they answer.
 
@@ -82,7 +95,7 @@ It works in three steps:
 
 The general summary pulls out dates and timelines, process steps, what people reported (interview questions, results, offers, invites) and anything that contradicts something else. It leans on recent messages since older info goes stale.
 
-If you run `/digest` again with the same query within 10 minutes (say, to ask a follow-up question), it reuses the search instead of hitting Discord again.
+To ask more about the same messages, use the follow-up box in the panel. Running the same search again within 10 minutes also reuses the results instead of hitting Discord again.
 
 ### /catchup
 
@@ -123,7 +136,7 @@ OpenRouter allows 20 requests a minute and 50 a day on free models, or 1000 a da
 2. For the newest matches it calls `/channels/{id}/messages?around={match}`, one second apart, skipping matches that fall inside a stretch it already read. If Discord starts rate limiting, it stops there and summarizes what it has.
 3. Messages get grouped into conversations (same channel, no gap over 3 hours) and formatted as `[#n] [YYYY-MM-DD] username: text`. Search matches start with `*`, replies say which message they answer, and mentions and custom emoji get turned back into readable names.
 4. `native.ts` sends the prompt to OpenRouter from Discord's main process, which gets around Discord's content security policy. It falls back through your model list until one answers.
-5. Replies longer than 1900 characters get split across several messages.
+5. The panel is a small React tree mounted on its own element on top of Discord, not a patch into Discord's layout, so a Discord redesign is less likely to break it. Citations jump with Discord's own router.
 
 ## Development
 
