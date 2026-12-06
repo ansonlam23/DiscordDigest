@@ -90,6 +90,12 @@ export const settings = definePluginSettings({
         type: OptionType.CUSTOM,
         default: null as PanelRect | null
     },
+    skipFiller: {
+        type: OptionType.BOOLEAN,
+        displayName: "Skip filler",
+        description: "Leave out messages that add nothing before they go to the AI: emoji-only, \"lol\", one-letter replies, the same long message posted twice, and bots chiming in around search matches. Search matches themselves are always kept.",
+        default: true
+    },
     citeSources: {
         type: OptionType.BOOLEAN,
         displayName: "Link sources",

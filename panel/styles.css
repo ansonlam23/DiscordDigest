@@ -635,3 +635,73 @@ body.vc-digest-dragging,
 body.vc-digest-dragging * {
     user-select: none !important;
 }
+
+/* Spelling variants under the search box */
+
+.vc-digest-variants {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: -2px;
+}
+
+.vc-digest-variants .vc-digest-hint {
+    margin: 0 2px 0 0;
+}
+
+.vc-digest-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 2px 1px 8px;
+    border-radius: 10px;
+    background: var(--dd-hover);
+    font-size: 12px;
+}
+
+.vc-digest-chip button {
+    display: inline-flex;
+    padding: 2px;
+    border: none;
+    border-radius: 50%;
+    background: none;
+    color: var(--dd-muted);
+    cursor: pointer;
+}
+
+.vc-digest-chip button:hover {
+    background: var(--dd-hover);
+    color: var(--dd-text);
+}
+
+/* Refresh, saved history */
+
+.vc-digest-refresh {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.vc-digest-turn-meta {
+    margin-left: 8px;
+    color: var(--dd-muted);
+    font-size: 12px;
+    font-weight: 400;
+}
+
+.vc-digest-history-footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 12px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--dd-border);
+    color: var(--dd-muted);
+    font-size: 12px;
+}
+
+.vc-digest-history-footer .vc-digest-link-button {
+    margin-top: 0;
+}

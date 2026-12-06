@@ -9,13 +9,16 @@ import { openPluginModal } from "@components/settings/tabs/plugins/PluginModal";
 import { copyWithToast } from "@utils/discord";
 import { ChannelStore, GuildStore, SelectedChannelStore, SelectedGuildStore, useEffect, useRef, useState, useStateFromStores } from "@webpack/common";
 
-import { dateRange, describeCount, plural } from "../jobs";
+import { dateRange, describeCount, MAX_SEARCHES, plural } from "../jobs";
 import { messageDate } from "../messages";
+import { MAX_BYTES, savedUsage } from "../saved";
+import { splitTerms } from "../search";
 import { PanelRect, settings } from "../settings";
 import { linkCitations } from "../summarize";
-import { BackIcon, ChevronIcon, CloseIcon, CopyIcon, DigestIcon, HistoryIcon, MinimizeIcon, PlusIcon, SendIcon } from "./icons";
+import { forgetVariant, knownVariants } from "../variants";
+import { BackIcon, ChevronIcon, CloseIcon, CopyIcon, DigestIcon, HistoryIcon, MinimizeIcon, PlusIcon, RefreshIcon, SendIcon, TrashIcon } from "./icons";
 import { Markdown } from "./Markdown";
-import { activeEntry, askFollowUp, cancelRun, clearHistory, clearNotice, closePanel, collapsePanel, emit, Entry, jumpToCitation, openPanel, retryEntry, retryTurn, runningEntry, showEntry, showView, startCatchup, startDigest, state, Turn, useDigestState } from "./state";
+import { activeEntry, askFollowUp, cancelRun, clearHistory, clearNotice, closePanel, collapsePanel, deleteEntry, emit, Entry, jumpToCitation, openPanel, refreshEntry, retryEntry, retryTurn, runningEntry, showEntry, showView, startCatchup, startDigest, state, Turn, useDigestState } from "./state";
 
 const MIN_WIDTH = 320;
 const MIN_HEIGHT = 260;
@@ -28,6 +31,7 @@ const draft = {
     scope: "server",
     days: 0,
     context: true,
+    variants: true,
     deep: false,
     count: 100
 };
@@ -74,6 +78,11 @@ function timeAgo(at: number) {
     const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     if (date.toDateString() === new Date().toDateString()) return time;
     return `${date.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
+function formatBytes(bytes: number) {
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 // Re-renders every second while something is running, for the elapsed time
@@ -225,7 +234,7 @@ function NewSearch() {
         let onlyChannel: string | undefined;
         if (form.scope === "channel" && channelId) onlyChannel = channelId;
 
-        startDigest({ guildId, query: form.query, channelId: onlyChannel, days: form.days, context: form.context }, form.question.trim(), form.deep);
+        startDigest({ guildId, query: form.query, channelId: onlyChannel, days: form.days, context: form.context, variants: form.variants }, form.question.trim(), form.deep);
     }
 
     function catchUp() {
@@ -262,6 +271,7 @@ function NewSearch() {
                         onKeyDown={e => { if (e.key === "Enter") search(); }}
                     />
                     <div className="vc-digest-hint">Discord search matches every word. Separate alternatives with commas.</div>
+                    {form.variants && <Variants query={form.query} />}
                 </>
             )}
             {!guildId && <div className="vc-digest-hint">Searching works inside a server. Open one to search it, or catch up on this DM below.</div>}
@@ -295,6 +305,10 @@ function NewSearch() {
                         <input type="checkbox" checked={form.context} onChange={e => update({ context: e.currentTarget.checked })} />
                         Read the messages around each match
                     </label>
+                    <label className="vc-digest-check">
+                        <input type="checkbox" checked={form.variants} onChange={e => update({ variants: e.currentTarget.checked })} />
+                        Also search other spellings and nicknames
+                    </label>
                 </>
             )}
             <label className="vc-digest-check">
@@ -322,6 +336,33 @@ function NewSearch() {
                     </button>
                 </div>
             )}
+        </div>
+    );
+}
+
+// The abbreviations and nicknames that get searched along with what you typed. Remembered per search, and you can
+// drop any that pull in the wrong thing.
+function Variants({ query }: { query: string; }) {
+    const terms = splitTerms(query);
+    if (!terms.length) return null;
+
+    const known = knownVariants(terms);
+    if (!known) return <div className="vc-digest-hint">The first time you search this, the AI suggests other ways people write it (one free request, then it's remembered).</div>;
+
+    const searched = known.slice(0, Math.max(0, MAX_SEARCHES - terms.length));
+    if (!searched.length) return <div className="vc-digest-hint">No other spellings for this one.</div>;
+
+    return (
+        <div className="vc-digest-variants">
+            <span className="vc-digest-hint">Also searches</span>
+            {searched.map(variant => (
+                <span key={variant} className="vc-digest-chip">
+                    {variant}
+                    <button type="button" title={`Stop searching "${variant}"`} aria-label={`Stop searching ${variant}`} onClick={() => forgetVariant(terms, variant).then(emit)}>
+                        <CloseIcon size={12} />
+                    </button>
+                </span>
+            ))}
         </div>
     );
 }
@@ -385,6 +426,19 @@ function EntryView({ entry }: { entry: Entry; }) {
                         Cancel {elapsed}
                     </button>
                 )}
+                {!running && entry.status === "ready" && (
+                    <button
+                        type="button"
+                        className="vc-digest-button vc-digest-button-small vc-digest-button-secondary vc-digest-refresh"
+                        title={`Look for messages posted since ${timeAgo(entry.checkedAt)} and update the summary`}
+                        onClick={() => refreshEntry(entry)}
+                        disabled={state.running}
+                    >
+                        <RefreshIcon size={14} />
+                        Refresh
+                    </button>
+                )}
+                {!running && <IconButton label="Delete from history" onClick={() => deleteEntry(entry)}><TrashIcon size={16} /></IconButton>}
             </div>
 
             {(gathering || showSteps) && (
@@ -458,6 +512,11 @@ function TurnView({ entry, turn, cites, anchor }: TurnProps) {
     let heading = "Summary";
     if (entry.kind === "catchup") heading = "Catch-up";
     if (turn.question) heading = turn.question;
+    if (turn.kind === "update") heading = "Update";
+
+    let meta = "";
+    if (turn.kind === "update" && turn.added !== undefined) meta = plural(turn.added, "new message");
+    if (turn.kind === "update" && turn.at) meta += ` · ${timeAgo(turn.at)}`;
 
     function copy() {
         let { text } = turn;
@@ -471,7 +530,10 @@ function TurnView({ entry, turn, cites, anchor }: TurnProps) {
 
     return (
         <div className="vc-digest-turn" ref={anchor}>
-            <div className="vc-digest-turn-heading">{heading}</div>
+            <div className="vc-digest-turn-heading">
+                {heading}
+                {meta && <span className="vc-digest-turn-meta">{meta}</span>}
+            </div>
 
             {turn.status === "running" && (
                 <div className="vc-digest-working">
@@ -501,17 +563,36 @@ function TurnView({ entry, turn, cites, anchor }: TurnProps) {
 }
 
 function HistoryList() {
+    const [confirming, setConfirming] = useState(false);
+
+    if (!state.historyLoaded) return <div className="vc-digest-empty">Loading…</div>;
     if (!state.entries.length) {
         return (
             <div className="vc-digest-empty">
-                Nothing yet. Digests you run show up here until Discord restarts.
+                Nothing yet. Your digests get saved here, on this computer only.
             </div>
         );
     }
 
+    // Anything you refreshed or asked a follow-up on moves to the top
+    const entries = [...state.entries].sort((a, b) => b.updatedAt - a.updatedAt);
+    const usage = savedUsage();
+
+    function clear() {
+        if (!confirming) {
+            setConfirming(true);
+            return;
+        }
+        setConfirming(false);
+        clearHistory();
+    }
+
+    let clearLabel = "Clear history";
+    if (confirming) clearLabel = "Click again to delete all of it";
+
     return (
         <div className="vc-digest-history">
-            {state.entries.map(entry => {
+            {entries.map(entry => {
                 let status = "";
                 if (entry.status === "error") status = "failed";
                 if (entry.status === "cancelled") status = "cancelled";
@@ -521,7 +602,7 @@ function HistoryList() {
                     <button key={entry.id} type="button" className="vc-digest-history-row" onClick={() => showEntry(entry.id)}>
                         <span className="vc-digest-history-title">{entry.title}</span>
                         <span className="vc-digest-history-meta">
-                            {entry.where} · {timeAgo(entry.startedAt)}
+                            {entry.where} · {timeAgo(entry.updatedAt)}
                             {entry.turns.length > 1 && ` · ${plural(entry.turns.length, "answer")}`}
                             {status && <span className="vc-digest-history-status"> · {status}</span>}
                         </span>
@@ -529,7 +610,10 @@ function HistoryList() {
                     </button>
                 );
             })}
-            <button type="button" className="vc-digest-link-button" onClick={clearHistory} disabled={state.running}>Clear history</button>
+            <div className="vc-digest-history-footer">
+                <span>{plural(usage.count, "saved search", "saved searches")} · {formatBytes(usage.bytes)} of {formatBytes(MAX_BYTES)} max, on this computer</span>
+                <button type="button" className="vc-digest-link-button" onClick={clear} disabled={state.running}>{clearLabel}</button>
+            </div>
         </div>
     );
 }

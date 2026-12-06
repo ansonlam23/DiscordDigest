@@ -22,6 +22,7 @@ const stubs = {
     setup(b) {
         b.onResolve({ filter: /^@utils\/misc$/ }, () => ({ path: join(here, "stubs/misc.ts") }));
         b.onResolve({ filter: /^@webpack\/common$/ }, () => ({ path: join(here, "stubs/common.ts") }));
+        b.onResolve({ filter: /^@api\/DataStore$/ }, () => ({ path: join(here, "stubs/datastore.ts") }));
     }
 };
 

@@ -7,7 +7,7 @@
 import { sleep } from "@utils/misc";
 
 import { requestMessages } from "./history";
-import { FoundMessage, RawMessage, toFoundMessage } from "./messages";
+import { FoundMessage, isChatMessage, RawMessage, toFoundMessage } from "./messages";
 import { FetchError, retryAfterMs } from "./search";
 import { checkStop, StopSignal } from "./stop";
 
@@ -71,7 +71,7 @@ export async function addContext(matches: FoundMessage[], { perSide, maxSpots, s
             if (id < first) first = id;
             if (id > last) last = id;
 
-            if (all.has(raw.id) || !raw.content?.trim()) continue;
+            if (all.has(raw.id) || !isChatMessage(raw)) continue;
             all.set(raw.id, toFoundMessage(raw));
         }
 

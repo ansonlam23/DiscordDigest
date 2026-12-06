@@ -7,7 +7,7 @@
 import { sleep } from "@utils/misc";
 import { RestAPI } from "@webpack/common";
 
-import { FoundMessage, RawMessage, toFoundMessage } from "./messages";
+import { FoundMessage, isChatMessage, RawMessage, toFoundMessage } from "./messages";
 import { checkStop, StopSignal } from "./stop";
 
 const PAGE_SIZE = 25;
@@ -71,7 +71,7 @@ export async function searchGuild(guildId: string, filters: SearchFilters, maxPa
         for (const group of groups) {
             // Discord used to wrap each hit in a few messages of context. It doesn't anymore, but older responses had a hit flag.
             const msg = group.find(m => m.hit) ?? group[0];
-            if (!msg?.content?.trim()) continue;
+            if (!msg || !isChatMessage(msg)) continue;
 
             // Keyed by id because results can shift between pages if someone posts mid-search
             found.set(msg.id, { ...toFoundMessage(msg), match: true });

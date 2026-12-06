@@ -50,7 +50,8 @@ function runDigest(args: CommandArgument[], ctx: CommandContext) {
         channelId: idFrom(findOption(args, "channel", "")),
         authorId: idFrom(findOption(args, "from", "")),
         days,
-        context: Boolean(findOption(args, "context", true))
+        context: Boolean(findOption(args, "context", true)),
+        variants: Boolean(findOption(args, "variants", true))
     }, findOption(args, "question", "").trim(), Boolean(findOption(args, "deep", false)));
 }
 
@@ -150,6 +151,12 @@ export default definePlugin({
                 {
                     name: "context",
                     description: "Also read the messages around each match (on by default)",
+                    type: ApplicationCommandOptionType.BOOLEAN,
+                    required: false
+                },
+                {
+                    name: "variants",
+                    description: "Also search abbreviations and nicknames for it (on by default)",
                     type: ApplicationCommandOptionType.BOOLEAN,
                     required: false
                 },

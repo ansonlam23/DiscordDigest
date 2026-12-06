@@ -36,3 +36,5 @@ export const CopyIcon = (p: IconProps) => <Svg {...p}><rect x="9" y="9" width="1
 export const SendIcon = (p: IconProps) => <Svg {...p}><path d="m5 12 14-7-5 14-2-6-7-1Z" /></Svg>;
 export const BackIcon = (p: IconProps) => <Svg {...p}><path d="m15 18-6-6 6-6" /></Svg>;
 export const ChevronIcon = (p: IconProps) => <Svg {...p}><path d="m6 9 6 6 6-6" /></Svg>;
+export const RefreshIcon = (p: IconProps) => <Svg {...p}><path d="M21 12a9 9 0 1 1-3-6.7L21 8" /><path d="M21 3v5h-5" /></Svg>;
+export const TrashIcon = (p: IconProps) => <Svg {...p}><path d="M4 7h16" /><path d="M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13" /><path d="M9 7V4h6v3" /></Svg>;

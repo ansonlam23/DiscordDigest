@@ -10,6 +10,10 @@ import { ChannelStore } from "@webpack/common";
 const CONVERSATION_GAP_MS = 3 * 60 * 60 * 1000;
 
 const REPLY_TYPE = 19;
+// Regular messages, replies, and slash command output. Everything else is a join, pin, boost and so on.
+const CHAT_TYPES = [0, REPLY_TYPE, 20, 23];
+// The replied-to message only gets quoted in short, so there's no point keeping all of it
+const REPLY_QUOTE_CHARS = 300;
 
 // The trimmed-down message shape that both /digest and /catchup hand to the summarizer
 export interface FoundMessage {
@@ -20,6 +24,7 @@ export interface FoundMessage {
     content: string;
     // Set on messages that came straight from the search, as opposed to ones pulled in around them
     match?: boolean;
+    bot?: boolean;
     replyTo?: {
         id: string;
         // Only there when Discord sent the replied-to message along
@@ -36,7 +41,7 @@ export interface RawMessage {
     content: string;
     type?: number;
     hit?: boolean;
-    author: { username: string; };
+    author: { username: string; bot?: boolean; };
     mentions?: { id: string; username: string; }[];
     message_reference?: { message_id?: string; };
     referenced_message?: RawMessage | null;
@@ -60,6 +65,12 @@ export function readableContent(msg: RawMessage) {
     return text.replace(/<a?(:\w+:)\d+>/g, "$1");
 }
 
+// Thread-created notices have text in them (the thread name), so going by content alone isn't enough
+export function isChatMessage(msg: RawMessage) {
+    if (!msg.content?.trim()) return false;
+    return CHAT_TYPES.includes(msg.type ?? 0);
+}
+
 export function toFoundMessage(msg: RawMessage): FoundMessage {
     const found: FoundMessage = {
         id: msg.id,
@@ -68,6 +79,7 @@ export function toFoundMessage(msg: RawMessage): FoundMessage {
         author: msg.author.username,
         content: readableContent(msg)
     };
+    if (msg.author.bot) found.bot = true;
 
     // message_reference is also used for forwards and crossposts, so check the type too
     const replyId = msg.message_reference?.message_id;
@@ -77,7 +89,7 @@ export function toFoundMessage(msg: RawMessage): FoundMessage {
         const ref = msg.referenced_message;
         if (ref?.author) {
             found.replyTo.author = ref.author.username;
-            found.replyTo.content = readableContent(ref);
+            found.replyTo.content = readableContent(ref).slice(0, REPLY_QUOTE_CHARS);
         }
     }
 

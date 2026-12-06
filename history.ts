@@ -7,7 +7,7 @@
 import { sleep } from "@utils/misc";
 import { RestAPI } from "@webpack/common";
 
-import { FoundMessage, RawMessage, toFoundMessage } from "./messages";
+import { FoundMessage, isChatMessage, RawMessage, toFoundMessage } from "./messages";
 import { FetchError, retryAfterMs } from "./search";
 import { checkStop, StopSignal } from "./stop";
 
@@ -37,7 +37,7 @@ export async function fetchRecent(channelId: string, count: number, signal?: Sto
     }
 
     return raw
-        .filter(msg => msg.content?.trim())
+        .filter(isChatMessage)
         .map(toFoundMessage)
         .reverse();
 }

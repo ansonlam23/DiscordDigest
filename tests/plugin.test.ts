@@ -10,12 +10,16 @@ import assert from "node:assert/strict";
 
 import { addContext } from "../context";
 import { fetchRecent } from "../history";
-import { checkDigest, describeCount, gatherCatchup, gatherDigest, JobConfig, summarizeGathered } from "../jobs";
+import { checkDigest, describeCount, gatherCatchup, gatherDigest, Gathered, gatherNewCatchup, gatherNewDigest, JobConfig, mergeGathered, summarizeGathered, summarizeUpdate } from "../jobs";
 import { parseInline, parseMarkdown } from "../markdown";
-import { FoundMessage, groupConversations, readableContent, toFoundMessage } from "../messages";
+import { FoundMessage, groupConversations, isChatMessage, readableContent, toFoundMessage } from "../messages";
+import { clearSaved, deleteSaved, loadSaved, MAX_BYTES, MAX_SAVED, savedUsage,saveEntry } from "../saved";
 import { FetchError, searchGuild, searchTerms, splitTerms } from "../search";
 import { Cancelled } from "../stop";
 import { digestTask, linkCitations, summarize, SummaryError } from "../summarize";
+import { isFiller, trimMessages } from "../trim";
+import { forgetVariant, knownVariants, parseVariants } from "../variants";
+import { stored } from "./stubs/datastore";
 import { sleeps } from "./stubs/misc";
 
 const g = globalThis as any;
@@ -359,12 +363,12 @@ await test("parseMarkdown: headings, nested and numbered lists, subtext, quotes"
     assert.deepEqual(list.items[0].children.at(-1), { type: "cite", numbers: [1] });
 });
 
-const jobConfig: JobConfig = { apiKey: "k", models: ["m:free"], maxPages: 1, contextMessages: 0, contextSpots: 5, batchSize: 400, cite: true };
+const jobConfig: JobConfig = { apiKey: "k", models: ["m:free"], maxPages: 1, contextMessages: 0, contextSpots: 5, batchSize: 400, cite: true, skipFiller: false };
 
 await test("checkDigest catches empty and too many terms", () => {
-    assert.equal(checkDigest({ guildId: "1", query: " , ", context: true }), "Type something to search for.");
-    assert.match(checkDigest({ guildId: "1", query: "a,b,c,d,e,f", context: true }), /Keep it to 5/);
-    assert.equal(checkDigest({ guildId: "1", query: "career fair, cfair", context: true }), "");
+    assert.equal(checkDigest({ guildId: "1", query: " , ", context: true, variants: true }), "Type something to search for.");
+    assert.match(checkDigest({ guildId: "1", query: "a,b,c,d,e,f", context: true, variants: true }), /Keep it to 5/);
+    assert.equal(checkDigest({ guildId: "1", query: "career fair, cfair", context: true, variants: true }), "");
 });
 
 await test("gatherDigest: progress steps, notes, conversations, then cache", async () => {
@@ -377,7 +381,7 @@ await test("gatherDigest: progress steps, notes, conversations, then cache", asy
         return { status: 200, body: { total_results: 40, messages: Array.from({ length: 25 }, (_, k) => [msg(30 - k)]) } };
     };
     const steps: string[] = [];
-    const params = { guildId: "9", query: "career fair, cfair", authorId: "42", context: false };
+    const params = { guildId: "9", query: "career fair, cfair", authorId: "42", context: false, variants: false };
     const gathered = await gatherDigest(params, jobConfig, s => steps.push(s));
     assert.deepEqual(steps, [
         'Searching for "career fair" or "cfair" from priya',
@@ -398,7 +402,7 @@ await test("gatherDigest: progress steps, notes, conversations, then cache", asy
 
 await test("gatherDigest: nothing found is a readable error", async () => {
     g.__restGet = async () => ({ status: 200, body: { total_results: 0, messages: [] } });
-    await assert.rejects(gatherDigest({ guildId: "9", query: "zzqx", context: true }, jobConfig, () => { }), (e: any) => e instanceof FetchError && /Found nothing for "zzqx"/.test(e.message));
+    await assert.rejects(gatherDigest({ guildId: "9", query: "zzqx", context: true, variants: false }, jobConfig, () => { }), (e: any) => e instanceof FetchError && /Found nothing for "zzqx"/.test(e.message));
 });
 
 await test("gatherDigest: reads around matches when context is on", async () => {
@@ -407,7 +411,7 @@ await test("gatherDigest: reads around matches when context is on", async () => 
         return { status: 200, body: [msg(51), msg(50), msg(49)] };
     };
     const steps: string[] = [];
-    const gathered = await gatherDigest({ guildId: "9", query: "unique words here", context: true }, { ...jobConfig, contextMessages: 1 }, s => steps.push(s));
+    const gathered = await gatherDigest({ guildId: "9", query: "unique words here", context: true, variants: false }, { ...jobConfig, contextMessages: 1 }, s => steps.push(s));
     assert.deepEqual(steps.slice(2), ["Reading the conversations around them", "Added 2 messages from around them"]);
     assert.equal(describeCount(gathered.messages), "1 match + 2 around them");
     assert.match(gathered.source, /plus the messages around each match$/);
@@ -416,14 +420,14 @@ await test("gatherDigest: reads around matches when context is on", async () => 
 await test("a stop signal cancels between requests", async () => {
     g.__restGet = async () => ({ status: 200, body: { total_results: 100, messages: Array.from({ length: 25 }, (_, k) => [msg(k)]) } });
     const signal = { stopped: false };
-    const run = gatherDigest({ guildId: "9", query: "stop me", context: true }, { ...jobConfig, maxPages: 4 }, () => { signal.stopped = true; }, signal);
+    const run = gatherDigest({ guildId: "9", query: "stop me", context: true, variants: false }, { ...jobConfig, maxPages: 4 }, () => { signal.stopped = true; }, signal);
     await assert.rejects(run, (e: any) => e instanceof Cancelled);
 });
 
 await test("gatherCatchup and summarizeGathered use the catch-up task", async () => {
     g.__restGet = async () => ({ status: 200, body: [msg(3), msg(2), msg(1)] });
     const steps: string[] = [];
-    const gathered = await gatherCatchup({ channelId: "222222222222222222", channelName: "recruiting", count: 3 }, s => steps.push(s));
+    const gathered = await gatherCatchup({ channelId: "222222222222222222", channelName: "recruiting", count: 3 }, jobConfig, s => steps.push(s));
     assert.deepEqual(steps, ["Reading the last 3 messages in #recruiting", "Got 3 messages"]);
 
     let prompt = "";
@@ -433,6 +437,236 @@ await test("gatherCatchup and summarizeGathered use the catch-up task", async ()
     assert.match(prompt, /Catch me \(me\) up/);
     assert.match(prompt, /latest messages in the Discord channel #recruiting/);
     assert.equal(steps.at(-1), "Summarizing 3 messages");
+});
+
+await test("system messages are skipped, bots flagged, long reply quotes cut", () => {
+    assert.equal(isChatMessage(msg(1)), true);
+    assert.equal(isChatMessage(msg(1, { type: 7 })), false, "member join");
+    assert.equal(isChatMessage(msg(1, { type: 18, content: "some thread name" })), false, "thread created");
+    assert.equal(isChatMessage(msg(1, { type: 19 })), true, "reply");
+    assert.equal(isChatMessage(msg(1, { content: "  " })), false);
+    assert.equal(toFoundMessage(msg(1, { author: { username: "levelbot", bot: true } })).bot, true);
+    assert.equal(toFoundMessage(msg(1)).bot, undefined);
+    const reply = toFoundMessage(msg(2, { type: 19, message_reference: { message_id: "1001" }, referenced_message: msg(1, { content: "x".repeat(1000) }) }));
+    assert.equal(reply.replyTo?.content?.length, 300);
+});
+
+function fm(id: number, content: string, extra: Partial<FoundMessage> = {}): FoundMessage {
+    return { id: String(id), channelId: "c", timestamp: new Date(Date.UTC(2026, 0, 1, 12) + id * 60_000).toISOString(), author: "u" + (id % 3), content, ...extra };
+}
+
+await test("isFiller: emoji, laughing and one letter, but not short answers", () => {
+    for (const text of ["lol", "LMAOOO", "hahaha", "😂😂", ":skull: :skull:", "xD", "!!!", "W", "lol lol", "💀", "hehe"])
+        assert.equal(isFiller(fm(1, text)), true, text);
+    for (const text of ["yes", "5", "no its nov 5", "same", "ok", "lol yeah it's at 5", "W company"])
+        assert.equal(isFiller(fm(1, text)), false, text);
+});
+
+await test("trimMessages keeps matches, drops bots only around matches, and drops long repeats", () => {
+    const messages = [
+        fm(1, "career fair is nov 5 in the union", { match: true }),
+        fm(2, "lol"),
+        fm(3, "lol", { match: true }),
+        fm(4, "GG @someone, you just advanced to level 5!", { bot: true }),
+        fm(5, "Reminder: resume review tonight at 7pm in the lounge", { bot: true, match: true }),
+        fm(6, "copy pasted announcement about the fair", { author: "amy" }),
+        fm(7, "Copy pasted   announcement about the fair", { author: "amy" }),
+        fm(8, "yes", { author: "bo" }),
+        fm(9, "yes", { author: "bo" })
+    ];
+    const digest = trimMessages(messages, { dropBots: true });
+    assert.deepEqual(digest.messages.map(m => m.id), ["1", "3", "5", "6", "8", "9"]);
+    assert.equal(digest.skipped, 3);
+
+    const catchup = trimMessages(messages, { dropBots: false });
+    assert.deepEqual(catchup.messages.map(m => m.id), ["1", "3", "4", "5", "6", "8", "9"]);
+});
+
+await test("parseVariants takes lists in whatever shape the model sends", () => {
+    assert.deepEqual(parseVariants("cfair, career expo, Job Fair", ["career fair"]), ["cfair", "career expo", "job fair"]);
+    assert.deepEqual(
+        parseVariants('Here are some:\n- cfair\n- "career expo"\n1. career fair\n2) the career fair at the student union building', ["Career Fair"]),
+        ["cfair", "career expo"]
+    );
+    assert.deepEqual(parseVariants("none", ["x"]), []);
+    assert.deepEqual(parseVariants("st. louis, stl, saint louis.", ["st louis"]), ["st. louis", "stl", "saint louis"]);
+    assert.deepEqual(parseVariants("ab, AB, ab , cd", ["q"]), ["ab", "cd"]);
+    assert.equal(parseVariants("a1, b2, c3, d4, e5, f6, g7, h8", ["z"]).length, 6);
+});
+
+await test("gatherDigest asks for variants once, remembers them, and searches them too", async () => {
+    const searched: string[] = [];
+    g.__restGet = async (req: any) => {
+        searched.push(req.query.content);
+        if (req.query.content === "cfair") return { status: 200, body: { total_results: 1, messages: [[msg(70)]] } };
+        return { status: 200, body: { total_results: 1, messages: [[msg(71)]] } };
+    };
+    const prompts: string[] = [];
+    g.__complete = async (...args: any[]) => { prompts.push(args[3]); return { ok: true, text: "cfair, career expo, Career Fair", model: "m" }; };
+
+    const steps: string[] = [];
+    const params = { guildId: "9", query: "career fair", context: false, variants: true };
+    const gathered = await gatherDigest(params, jobConfig, s => steps.push(s));
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /"career fair"/);
+    assert.deepEqual(steps.slice(0, 3), [
+        "Looking up other ways people write it",
+        'Also searching "cfair", "career expo"',
+        'Searching for "career fair" or "cfair" or "career expo"'
+    ]);
+    assert.deepEqual(searched, ["career fair", "cfair", "career expo"]);
+    assert.deepEqual(gathered.terms.map(t => t.term), ["career fair", "cfair", "career expo"]);
+    assert.deepEqual(knownVariants(["Career Fair"]), ["cfair", "career expo"]);
+    assert.ok(stored.has("DiscordDigest_variants"));
+
+    // Remembered, so no second model call. A different filter skips the search cache.
+    await gatherDigest({ ...params, days: 3 }, jobConfig, () => { });
+    assert.equal(prompts.length, 1);
+
+    await forgetVariant(["career fair"], "career expo");
+    assert.deepEqual(knownVariants(["career fair"]), ["cfair"]);
+});
+
+await test("variants stop at 8 searches total", async () => {
+    const searched: string[] = [];
+    g.__restGet = async (req: any) => {
+        searched.push(req.query.content);
+        return { status: 200, body: { total_results: 1, messages: [[msg(73)]] } };
+    };
+    g.__complete = async () => ({ ok: true, text: "v one, v two, v three, v four, v five, v six" });
+    await gatherDigest({ guildId: "9", query: "t1, t2, t3, t4, t5", context: false, variants: true }, jobConfig, () => { });
+    assert.deepEqual(searched, ["t1", "t2", "t3", "t4", "t5", "v one", "v two", "v three"]);
+});
+
+await test("if the variant lookup fails, it searches what you typed and asks again next time", async () => {
+    g.__restGet = async () => ({ status: 200, body: { total_results: 1, messages: [[msg(72)]] } });
+    let asked = 0;
+    g.__complete = async () => { asked++; return { ok: false, text: "busy" }; };
+
+    const steps: string[] = [];
+    const gathered = await gatherDigest({ guildId: "9", query: "hackathon", context: false, variants: true }, jobConfig, s => steps.push(s));
+    assert.deepEqual(gathered.terms.map(t => t.term), ["hackathon"]);
+    assert.equal(steps[1], "Couldn't look up other spellings, so searching just what you typed");
+    assert.equal(knownVariants(["hackathon"]), undefined);
+
+    await gatherDigest({ guildId: "9", query: "hackathon", context: false, variants: true, days: 1 }, jobConfig, () => { });
+    assert.equal(asked, 2);
+});
+
+await test("saved history: round trip, least recently used goes first, size cap", async () => {
+    await loadSaved();
+    await clearSaved();
+
+    for (let i = 1; i <= 3; i++) await saveEntry({ id: i, updatedAt: i, body: "small" });
+    const loaded = await loadSaved<any>();
+    assert.deepEqual(loaded.map(e => e.id).sort(), [1, 2, 3]);
+    assert.equal(loaded.find(e => e.id === 2).body, "small");
+
+    // Touching 1 makes 2 the least recently used, so it's first to go past the count limit
+    await saveEntry({ id: 1, updatedAt: 10, body: "small" });
+    let dropped: number[] = [];
+    for (let i = 4; i <= MAX_SAVED + 1; i++) dropped = await saveEntry({ id: i, updatedAt: 10 + i, body: "small" });
+    assert.deepEqual(dropped, [2]);
+    assert.equal(savedUsage().count, MAX_SAVED);
+    assert.equal(stored.has("DiscordDigest_entry_2"), false);
+    assert.equal(stored.has("DiscordDigest_entry_1"), true);
+
+    // Past the byte limit, the oldest go until it fits
+    dropped = await saveEntry({ id: 100, updatedAt: 1000, body: "x".repeat(MAX_BYTES - 1000) });
+    assert.ok(dropped.length > 0 && dropped[0] === 3, String(dropped));
+    assert.ok(savedUsage().bytes <= MAX_BYTES);
+    assert.ok(stored.has("DiscordDigest_entry_100"));
+
+    // One entry bigger than the whole limit still gets kept, on its own
+    await saveEntry({ id: 101, updatedAt: 2000, body: "x".repeat(MAX_BYTES + 10) });
+    assert.equal(savedUsage().count, 1);
+
+    // A record that went missing gets cleaned out of the index on load
+    stored.delete("DiscordDigest_entry_101");
+    assert.deepEqual(await loadSaved(), []);
+    assert.equal(savedUsage().count, 0);
+
+    await saveEntry({ id: 200, updatedAt: 1, body: "a" });
+    await saveEntry({ id: 201, updatedAt: 2, body: "b" });
+    await deleteSaved([200]);
+    assert.deepEqual((await loadSaved<any>()).map(e => e.id), [201]);
+    await clearSaved();
+    assert.equal(savedUsage().count, 0);
+});
+
+function oldDigest(): Gathered {
+    const messages = [msg(1), msg(2)].map(m => ({ ...toFoundMessage(m), match: true }));
+    return {
+        kind: "digest",
+        conversations: [messages],
+        messages,
+        source: 'Discord messages matching the search "career fair" or "cfair"',
+        terms: [{ term: "career fair", found: 2, totalResults: 2, complete: true }, { term: "cfair", found: 0, totalResults: 0, complete: true }],
+        notes: []
+    };
+}
+
+await test("refresh: searches from just before the last check, keeps only new messages, then updates the summary", async () => {
+    const since = Date.UTC(2026, 1, 1);
+    const searches: any[] = [];
+    g.__restGet = async (req: any) => {
+        if (req.url.includes("/search")) {
+            searches.push(req.query);
+            return { status: 200, body: { total_results: 2, messages: [[msg(2)], [msg(5)]] } };
+        }
+        return { status: 200, body: [msg(6), msg(5), msg(4, { content: "lol" }), msg(2)] };
+    };
+
+    const old = oldDigest();
+    const steps: string[] = [];
+    const params = { guildId: "9", query: "career fair", channelId: "77", context: true, variants: true };
+    const fresh = await gatherNewDigest(params, old, since, { ...jobConfig, contextMessages: 2, skipFiller: true }, s => steps.push(s));
+
+    assert.ok(fresh);
+    assert.deepEqual(searches.map(q => [q.content, q.min_id, q.channel_id]), [
+        ["career fair", String(since - 10 * 60_000), "77"],
+        ["cfair", String(since - 10 * 60_000), "77"]
+    ]);
+    assert.deepEqual(fresh.messages.map(m => m.id), ["1005", "1006"], "already-seen 1002 and the filler 1004 are gone");
+    assert.ok(steps.includes("Found 1 new match"));
+    assert.ok(steps.includes('Left out 1 filler message (emoji, "lol", bots, repeats)'));
+
+    const merged = mergeGathered(old, fresh);
+    assert.deepEqual(merged.messages.map(m => m.id), ["1001", "1002", "1005", "1006"]);
+    assert.deepEqual(merged.messages, merged.conversations.flat());
+    assert.equal(old.messages.length, 2, "the old one isn't changed");
+
+    let prompt = "";
+    g.__complete = async (...args: any[]) => { prompt = args[3]; return { ok: true, text: "### What's new\n- new point [#3]", model: "m" }; };
+    const summary = await summarizeUpdate(old, fresh, "- earlier point [#2]", "", jobConfig, s => steps.push(s));
+    assert.equal(summary.text, "### What's new\n- new point [#3]");
+    assert.match(prompt, /<earlier>\n- earlier point \[#2\]\n<\/earlier>/);
+    assert.match(prompt, /^\* \[#3\] \[\d{4}-\d\d-\d\d\] u5: message 5$/m, "new messages carry on from the old numbers");
+    assert.match(prompt, /^\[#4\] \[\d{4}-\d\d-\d\d\] u6: message 6$/m);
+    assert.doesNotMatch(prompt, /\[#1\] \[/);
+    assert.match(prompt, /only the ones that are new since the last summary/);
+    assert.equal(steps.at(-1), "Updating the summary with 1 match + 1 around them");
+    assert.equal(linkCitations("[#3]", merged.messages, "9"), "[#3](https://discord.com/channels/9/555/1005)");
+
+    g.__restGet = async () => ({ status: 200, body: { total_results: 1, messages: [[msg(2)]] } });
+    assert.equal(await gatherNewDigest(params, old, since, jobConfig, () => { }), null, "nothing new");
+});
+
+await test("refresh for a catch-up only keeps messages newer than the newest it had", async () => {
+    const old: Gathered = { ...oldDigest(), kind: "catchup", terms: [], source: "the latest messages in the Discord channel #recruiting" };
+    const params = { channelId: "555", channelName: "recruiting", count: 3 };
+
+    g.__restGet = async () => ({ status: 200, body: [msg(4), msg(3), msg(2)] });
+    const fresh = await gatherNewCatchup(params, old, jobConfig, () => { });
+    assert.deepEqual(fresh?.messages.map(m => m.id), ["1003", "1004"]);
+    assert.deepEqual(fresh?.notes, []);
+
+    g.__restGet = async () => ({ status: 200, body: [msg(9), msg(8), msg(7)] });
+    const lots = await gatherNewCatchup(params, old, jobConfig, () => { });
+    assert.deepEqual(lots?.notes, ["There were more than 3 new messages, so only the latest 3 got read."]);
+
+    g.__restGet = async () => ({ status: 200, body: [msg(2), msg(1)] });
+    assert.equal(await gatherNewCatchup(params, old, jobConfig, () => { }), null);
 });
 
 await test("linkCitations", () => {

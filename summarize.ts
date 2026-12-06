@@ -12,7 +12,7 @@ import { checkStop, StopSignal } from "./stop";
 const Native = VencordNative.pluginHelpers.DiscordDigest as PluginNative<typeof import("./native")>;
 
 // Nobody needs a 4000 character Nitro essay verbatim to get the gist
-const MAX_MESSAGE_CHARS = 1500;
+export const MAX_MESSAGE_CHARS = 1500;
 const REPLY_QUOTE_CHARS = 150;
 
 const SYSTEM_PROMPT = "You read messages pulled from Discord and tell the user what people said. "
@@ -20,7 +20,7 @@ const SYSTEM_PROMPT = "You read messages pulled from Discord and tell the user w
     + "Write for Discord: short bullets, bold used sparingly, no tables, no headings bigger than ###.";
 
 const CITE_INSTRUCTIONS = "After each bullet, cite the messages it's based on by their number, like [#4] or [#4][#9]. "
-    + "Only cite numbers that appear in the messages, and keep it to the two or three most useful ones per bullet.";
+    + "Only cite numbers you were actually given, and keep it to the two or three most useful ones per bullet.";
 
 export class SummaryError extends Error { }
 
@@ -34,6 +34,8 @@ export interface SummaryRequest {
     cite: boolean;
     // Past this many messages, summarize in batches and then merge the batch notes
     batchSize: number;
+    // Where citation numbers start. A refresh only sends the new messages, numbered on from the old ones.
+    firstNumber?: number;
     onProgress(text: string): void;
     signal?: StopSignal;
 }
@@ -57,6 +59,18 @@ export function digestTask(question: string) {
         + "- What people reported: interview questions, results, offers or rejections, invites\n"
         + "- Conflicting info, and which side is more recent\n"
         + "Weight recent messages more heavily since older info may be stale, and put dates on anything time sensitive. Keep it to short bullets.";
+}
+
+// For a refresh: the model gets the last summary plus only the messages that are new since then
+export function updateTask(previous: string, question: string) {
+    let earlier = "summary";
+    if (question) earlier = `answer to "${question}"`;
+
+    return `Here's an earlier ${earlier}, written before these new messages were posted:\n<earlier>\n${previous}\n</earlier>\n\n`
+        + "Update it with the new messages. Start with a short ### What's new section covering what they add or change, "
+        + "then a ### Updated summary section with the full, current version. Keep earlier points that still hold, along with their "
+        + "[#number] citations (those point at older messages that aren't shown here). When a new message contradicts an earlier point, "
+        + "go with the newer one and say what changed. If the new messages add nothing on this topic, say so in one line and repeat the earlier version.";
 }
 
 export function catchupTask(question: string, me: string) {
@@ -164,7 +178,8 @@ export async function summarize(conversations: FoundMessage[][], req: SummaryReq
 
     // Numbered across the whole set (not per batch) so citations still point at the right message after merging
     const numbers = new Map<string, number>();
-    all.forEach((msg, i) => numbers.set(msg.id, i + 1));
+    const first = req.firstNumber ?? 1;
+    all.forEach((msg, i) => numbers.set(msg.id, first + i));
 
     const format: LineFormat = {
         cite: req.cite,
@@ -207,8 +222,12 @@ export async function summarize(conversations: FoundMessage[][], req: SummaryReq
     return ask(req, prompt);
 }
 
+export function askModel(apiKey: string, models: string[], system: string, prompt: string) {
+    return Native.complete(apiKey, models, system, prompt);
+}
+
 async function ask(req: SummaryRequest, prompt: string): Promise<Summary> {
-    const res = await Native.complete(req.apiKey, req.models, SYSTEM_PROMPT, prompt);
+    const res = await askModel(req.apiKey, req.models, SYSTEM_PROMPT, prompt);
     if (!res.ok) throw new SummaryError(res.text);
     return { text: res.text, model: res.model };
 }

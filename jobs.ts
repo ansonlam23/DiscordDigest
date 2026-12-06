@@ -13,12 +13,18 @@ import { addContext } from "./context";
 import { fetchRecent } from "./history";
 import { FoundMessage, groupConversations, messageDate } from "./messages";
 import { FetchError, SearchFilters, searchTerms, splitTerms, TermResult } from "./search";
-import { StopSignal } from "./stop";
-import { catchupTask, digestTask, summarize, Summary } from "./summarize";
+import { checkStop, StopSignal } from "./stop";
+import { catchupTask, digestTask, summarize, Summary, updateTask } from "./summarize";
+import { trimMessages } from "./trim";
+import { variantsFor } from "./variants";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CACHE_TTL_MS = 10 * 60 * 1000;
+// Search results can lag a little behind new messages, so a refresh looks back a bit before the last check
+const INDEX_LAG_MS = 10 * 60 * 1000;
 export const MAX_TERMS = 5;
+// Typed alternatives plus spelling variants. Each one is at least one more request to Discord.
+export const MAX_SEARCHES = 8;
 
 export interface DigestParams {
     guildId: string;
@@ -28,6 +34,8 @@ export interface DigestParams {
     authorId?: string;
     days?: number;
     context: boolean;
+    // Also search other ways people write it (abbreviations, nicknames), looked up once per search
+    variants: boolean;
 }
 
 export interface CatchupParams {
@@ -45,15 +53,17 @@ export interface JobConfig {
     contextSpots: number;
     batchSize: number;
     cite: boolean;
+    skipFiller: boolean;
 }
 
 export interface Gathered {
     kind: "digest" | "catchup";
-    // Grouped by conversation, oldest first. Citation numbers count through conversations.flat().
+    // Grouped by conversation. Citation numbers count through conversations.flat().
     conversations: FoundMessage[][];
     messages: FoundMessage[];
     // How the messages get described to the model
     source: string;
+    // Every search that ran, typed or variant. A refresh runs the same ones again.
     terms: TermResult[];
     // Worth telling you about, like a search that ran out of pages before it ran out of results
     notes: string[];
@@ -90,6 +100,10 @@ export function dateRange(messages: FoundMessage[]) {
     return `${first} to ${last}`;
 }
 
+function quote(terms: string[]) {
+    return terms.map(term => `"${term}"`).join(" or ");
+}
+
 // Returns a message to show instead of running, or "" when the params are fine
 export function checkDigest(params: DigestParams) {
     const terms = splitTerms(params.query);
@@ -99,20 +113,32 @@ export function checkDigest(params: DigestParams) {
     return "";
 }
 
-export async function gatherDigest(params: DigestParams, config: JobConfig, onProgress: Progress, signal?: StopSignal): Promise<Gathered> {
-    const terms = splitTerms(params.query);
-    const { maxPages, contextSpots } = config;
+async function withVariants(typed: string[], config: JobConfig, onProgress: Progress, signal?: StopSignal) {
+    const found = await variantsFor(typed, config.apiKey, config.models, () => onProgress("Looking up other ways people write it"));
+    checkStop(signal);
 
-    let perSide = 0;
-    if (params.context) perSide = config.contextMessages;
+    if (!found) {
+        onProgress("Couldn't look up other spellings, so searching just what you typed");
+        return typed;
+    }
 
-    const filters: SearchFilters = { channel_id: params.channelId, author_id: params.authorId };
-    if (params.days) filters.min_id = SnowflakeUtils.fromTimestamp(Date.now() - params.days * DAY_MS);
+    const extra = found.slice(0, Math.max(0, MAX_SEARCHES - typed.length));
+    if (extra.length) onProgress(`Also searching ${extra.map(variant => `"${variant}"`).join(", ")}`);
+    return [...typed, ...extra];
+}
 
-    // The same search described twice: briefly for the progress list, in full for the model
-    const quoted = terms.map(term => `"${term}"`).join(" or ");
+function trim(messages: FoundMessage[], kind: Gathered["kind"], config: JobConfig, onProgress: Progress) {
+    if (!config.skipFiller) return messages;
+
+    const trimmed = trimMessages(messages, { dropBots: kind === "digest" });
+    if (trimmed.skipped) onProgress(`Left out ${plural(trimmed.skipped, "filler message")} (emoji, "lol", bots, repeats)`);
+    return trimmed.messages;
+}
+
+// " in #general from someone, last 30 days" for the progress list, and the longer version for the model
+function describeFilters(params: DigestParams) {
     let where = "";
-    let source = `Discord messages matching the search ${quoted}`;
+    let source = "";
     if (params.channelId) {
         const name = ChannelStore.getChannel(params.channelId)?.name ?? "one channel";
         where += ` in #${name}`;
@@ -127,8 +153,26 @@ export async function gatherDigest(params: DigestParams, config: JobConfig, onPr
         where += `, last ${plural(params.days, "day")}`;
         source += ` from the last ${plural(params.days, "day")}`;
     }
+    return { where, source };
+}
 
-    const cacheKey = JSON.stringify([params.guildId, terms.map(term => term.toLowerCase()), params.channelId ?? "", params.authorId ?? "", params.days ?? 0, maxPages, perSide, contextSpots]);
+export async function gatherDigest(params: DigestParams, config: JobConfig, onProgress: Progress, signal?: StopSignal): Promise<Gathered> {
+    let terms = splitTerms(params.query);
+    if (params.variants) terms = await withVariants(terms, config, onProgress, signal);
+
+    const { maxPages, contextSpots } = config;
+    let perSide = 0;
+    if (params.context) perSide = config.contextMessages;
+
+    const filters: SearchFilters = { channel_id: params.channelId, author_id: params.authorId };
+    if (params.days) filters.min_id = SnowflakeUtils.fromTimestamp(Date.now() - params.days * DAY_MS);
+
+    const quoted = quote(terms);
+    const described = describeFilters(params);
+    const { where } = described;
+    let source = `Discord messages matching the search ${quoted}${described.source}`;
+
+    const cacheKey = JSON.stringify([params.guildId, terms.map(term => term.toLowerCase()), params.channelId ?? "", params.authorId ?? "", params.days ?? 0, maxPages, perSide, contextSpots, config.skipFiller]);
     const cached = cachedSearch(cacheKey);
     if (cached) {
         const minutes = Math.max(1, Math.round((Date.now() - cached.at) / 60000));
@@ -160,6 +204,7 @@ export async function gatherDigest(params: DigestParams, config: JobConfig, onPr
         if (context.cutShort) notes.push("Discord started rate limiting, so only the newest matches got their surrounding messages.");
     }
 
+    messages = trim(messages, "digest", config, onProgress);
     if (messages.some(msg => !msg.match)) source += ", plus the messages around each match";
 
     const conversations = groupConversations(messages);
@@ -168,37 +213,123 @@ export async function gatherDigest(params: DigestParams, config: JobConfig, onPr
     return gathered;
 }
 
-export async function gatherCatchup(params: CatchupParams, onProgress: Progress, signal?: StopSignal): Promise<Gathered> {
-    let where = "this DM";
-    let source = "the latest messages in a Discord DM conversation";
-    if (params.channelName) {
-        where = `#${params.channelName}`;
-        source = `the latest messages in the Discord channel #${params.channelName}`;
-    }
+function catchupWhere(params: CatchupParams) {
+    if (params.channelName) return `#${params.channelName}`;
+    return "this DM";
+}
 
-    onProgress(`Reading the last ${params.count} messages in ${where}`);
+export async function gatherCatchup(params: CatchupParams, config: JobConfig, onProgress: Progress, signal?: StopSignal): Promise<Gathered> {
+    let source = "the latest messages in a Discord DM conversation";
+    if (params.channelName) source = `the latest messages in the Discord channel #${params.channelName}`;
+
+    onProgress(`Reading the last ${params.count} messages in ${catchupWhere(params)}`);
     const recent = await fetchRecent(params.channelId, params.count, signal);
     if (!recent.length) throw new FetchError("There's nothing with text in it to summarize here.");
 
     onProgress(`Got ${plural(recent.length, "message")}`);
+    const messages = trim(recent, "catchup", config, onProgress);
+    if (!messages.length) throw new FetchError("It's all emoji and filler, so there's nothing to summarize.");
 
-    const conversations = groupConversations(recent);
+    const conversations = groupConversations(messages);
     return { kind: "catchup", conversations, messages: conversations.flat(), source, terms: [], notes: [] };
+}
+
+// For a refresh: runs the same searches again, but only for messages newer than the last check.
+// Returns just the new messages, or null when there aren't any.
+export async function gatherNewDigest(params: DigestParams, old: Gathered, since: number, config: JobConfig, onProgress: Progress, signal?: StopSignal): Promise<Gathered | null> {
+    const terms = old.terms.map(t => t.term);
+    const filters: SearchFilters = {
+        channel_id: params.channelId,
+        author_id: params.authorId,
+        min_id: SnowflakeUtils.fromTimestamp(since - INDEX_LAG_MS)
+    };
+
+    onProgress(`Searching for anything new since ${new Date(since).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`);
+    const found = await searchTerms(params.guildId, terms, filters, config.maxPages, signal);
+
+    const seen = new Set(old.messages.map(msg => msg.id));
+    const matches = found.messages.filter(msg => !seen.has(msg.id));
+    if (!matches.length) return null;
+    onProgress(`Found ${plural(matches.length, "new match", "new matches")}`);
+
+    const notes: string[] = [];
+    let messages = matches;
+    if (params.context && config.contextMessages > 0) {
+        onProgress("Reading the conversations around them");
+        const context = await addContext(matches, { perSide: config.contextMessages, maxSpots: config.contextSpots, signal });
+        messages = context.messages.filter(msg => !seen.has(msg.id));
+        if (context.cutShort) notes.push("Discord started rate limiting, so only the newest matches got their surrounding messages.");
+    }
+
+    messages = trim(messages, "digest", config, onProgress);
+    const conversations = groupConversations(messages);
+    return { ...old, conversations, messages: conversations.flat(), terms: found.terms, notes };
+}
+
+export async function gatherNewCatchup(params: CatchupParams, old: Gathered, config: JobConfig, onProgress: Progress, signal?: StopSignal): Promise<Gathered | null> {
+    onProgress(`Checking ${catchupWhere(params)} for new messages`);
+    const recent = await fetchRecent(params.channelId, params.count, signal);
+
+    let newest = 0n;
+    for (const msg of old.messages) {
+        const id = BigInt(msg.id);
+        if (id > newest) newest = id;
+    }
+
+    const fresh = recent.filter(msg => BigInt(msg.id) > newest);
+    if (!fresh.length) return null;
+    onProgress(`Got ${plural(fresh.length, "new message")}`);
+
+    const notes: string[] = [];
+    if (fresh.length === recent.length && recent.length >= params.count)
+        notes.push(`There were more than ${params.count} new messages, so only the latest ${params.count} got read.`);
+
+    const messages = trim(fresh, "catchup", config, onProgress);
+    if (!messages.length) return null;
+
+    const conversations = groupConversations(messages);
+    return { ...old, conversations, messages: conversations.flat(), terms: [], notes };
+}
+
+// New messages go after the old ones, so every citation number in an earlier summary still points at the same message
+export function mergeGathered(old: Gathered, fresh: Gathered): Gathered {
+    const conversations = [...old.conversations, ...fresh.conversations];
+    const notes = [...old.notes, ...fresh.notes.filter(note => !old.notes.includes(note))];
+    return { ...old, conversations, messages: conversations.flat(), notes };
+}
+
+function taskFor(gathered: Gathered, question: string) {
+    if (gathered.kind === "catchup") {
+        const me = UserStore.getCurrentUser()?.username ?? "me";
+        return catchupTask(question, me);
+    }
+    return digestTask(question);
 }
 
 // Runs once for the first answer and again for every follow-up, on the same gathered messages
 export function summarizeGathered(gathered: Gathered, question: string, config: JobConfig, onProgress: Progress, signal?: StopSignal): Promise<Summary> {
-    let task = digestTask(question);
-    if (gathered.kind === "catchup") {
-        const me = UserStore.getCurrentUser()?.username ?? "me";
-        task = catchupTask(question, me);
-    }
-
     onProgress(`Summarizing ${describeCount(gathered.messages)}`);
 
     return summarize(gathered.conversations, {
         source: gathered.source,
-        task,
+        task: taskFor(gathered, question),
+        cite: config.cite,
+        batchSize: config.batchSize,
+        apiKey: config.apiKey,
+        models: config.models,
+        onProgress,
+        signal
+    });
+}
+
+// A refresh only sends the earlier summary and the new messages, a much smaller prompt than starting over
+export function summarizeUpdate(old: Gathered, fresh: Gathered, previous: string, question: string, config: JobConfig, onProgress: Progress, signal?: StopSignal): Promise<Summary> {
+    onProgress(`Updating the summary with ${describeCount(fresh.messages)}`);
+
+    return summarize(fresh.conversations, {
+        source: `${old.source}. These are only the ones that are new since the last summary`,
+        task: updateTask(previous, question),
+        firstNumber: old.messages.length + 1,
         cite: config.cite,
         batchSize: config.batchSize,
         apiKey: config.apiKey,
