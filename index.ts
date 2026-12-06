@@ -14,7 +14,7 @@ import { addContext } from "./context";
 import { fetchRecent } from "./history";
 import { FoundMessage, groupConversations, messageDate } from "./messages";
 import { FetchError, SearchFilters, searchTerms, splitTerms, TermResult } from "./search";
-import { modelList, settings } from "./settings";
+import { migrateSettings, modelList, settings } from "./settings";
 import { catchupTask, digestTask, freeRequestsLeft, linkCitations, splitMessage, summarize, SummaryError } from "./summarize";
 
 const logger = new Logger("DiscordDigest");
@@ -314,6 +314,10 @@ export default definePlugin({
     tags: ["Commands", "Utility"],
     authors: [{ name: "ansonlam23", id: 0n }],
     settings,
+
+    start() {
+        migrateSettings();
+    },
 
     commands: [
         {

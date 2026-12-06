@@ -32,6 +32,7 @@ await test("first model answers: one request with model field", async () => {
     assert.equal(calls[0].init.headers.Authorization, "Bearer k");
     assert.equal(calls[0].url, "https://openrouter.ai/api/v1/chat/completions");
     assert.deepEqual(calls[0].body.messages, [{ role: "system", content: "sys" }, { role: "user", content: "prompt" }]);
+    assert.deepEqual(calls[0].body.reasoning, { enabled: false }, "thinking is off");
 });
 
 await test("falls back on 429 / 404 / 503 / empty, in order, no waiting except last", async () => {
@@ -49,11 +50,37 @@ await test("falls back on 429 / 404 / 503 / empty, in order, no waiting except l
     assert.ok(Date.now() - t < 1000, "no retry wait when there is a next model");
 });
 
-await test("all fail: last error plus list of tried models", async () => {
-    fake([json(503, { error: { code: 503, message: "down" } })]);
-    const r = await complete(ev, "k", ["a", "b"], "s", "p");
+await test("all fail: says what went wrong with each model", async () => {
+    fake([
+        json(429, { error: { code: 429, message: "Provider returned error", metadata: { raw: "a is temporarily rate-limited upstream", limit_source: "upstream_provider_shared_pool" } } }),
+        json(200, { choices: [{ message: { content: "" }, finish_reason: "length" }] }),
+        json(503, { error: { code: 503, message: "down" } })
+    ]);
+    const r = await complete(ev, "k", ["a", "b", "c"], "s", "p");
     assert.equal(r.ok, false);
-    assert.equal(r.text, "OpenRouter error 503 from b: down\n-# Tried a, b");
+    assert.equal(r.text.split("\n").slice(0, 4).join("\n"),
+        "None of the models answered:\n- a is overloaded at its provider right now.\n- b ran out of room before it finished answering.\n- OpenRouter error 503 from c: down");
+    assert.match(r.text, /pricing=free/);
+});
+
+await test("upstream 429 is reported as an overloaded provider, not your rate limit", async () => {
+    const calls = fake([json(429, { error: { code: 429, metadata: { raw: "rate-limited upstream" } } }, { "retry-after": "5" })]);
+    const t = Date.now();
+    const r = await complete(ev, "k", ["only"], "s", "p");
+    assert.equal(calls.length, 2, "last model still gets its one retry");
+    assert.equal(r.text, "only is overloaded at its provider right now.");
+    assert.ok(Date.now() - t >= 4900);
+});
+
+await test("a model that times out falls back to the next one", async () => {
+    let n = 0;
+    globalThis.fetch = (async (_url: any, init: any) => {
+        n++;
+        if (n === 1) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        return new Response(JSON.stringify({ choices: [{ message: { content: "second" } }] }), { status: 200 });
+    }) as any;
+    const r = await complete(ev, "k", ["slow", "fast"], "s", "p");
+    assert.deepEqual(r, { ok: true, text: "second", model: "fast" });
 });
 
 await test("429 on the last model waits retry-after and retries once", async () => {

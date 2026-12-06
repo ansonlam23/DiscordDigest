@@ -99,21 +99,23 @@ Summarizes the latest messages in the current channel. Works in DMs too.
 | Setting | Default | Notes |
 | --- | --- | --- |
 | OpenRouter API key | empty | Stored in your local Vencord settings file. If you use Vencord's cloud settings sync, it goes along with the rest of your settings. |
-| Models | `google/gemma-4-31b-it:free, openrouter/free` | Tried in order. If one is rate limited or down, the next one gets the request. |
-| Deep models | `nvidia/nemotron-3-ultra-550b-a55b:free, openrouter/free` | A bigger free model by default. If you have OpenRouter credits, something like `anthropic/claude-sonnet-5.5` works here (a 200 message digest costs a few cents). |
+| Models | `nvidia/nemotron-3.5-super-vl:free, baidu/ernie-5.5-flash-preview:free, nvidia/nemotron-3.5-lightning:free` | Tried in order. If one is overloaded, stuck for 2 minutes, or down, the next one gets the request. |
+| Deep models | `nvidia/nemotron-3-ultra-550b-a55b:free, nvidia/nemotron-3.5-super-vl:free` | A bigger free model by default. If you have OpenRouter credits, something like `anthropic/claude-sonnet-5.5` works here (a 200 message digest costs a few cents). |
 | Max search pages | 8 | 25 results per page, so the newest 200 matches by default. Up to 40. Counted separately for each alternative in `query`. |
 | Surrounding messages | 10 | How many messages to read before and after each match. 0 turns it off. |
 | Spots to read around | 15 | The most matches it reads around, newest first. Each is one request to Discord, a second apart. |
-| Messages per AI call | 400 | Past this, it summarizes in batches and merges them, which uses more free requests. Lower it if summaries come back cut off. |
+| Messages per AI call | 1000 | Past this, it summarizes in batches and merges them, which uses more free requests. Lower it if summaries come back cut off. |
 | Link sources | on | The model cites message numbers and they turn into links that jump to the original message. |
 
-Keep the normal model list to `:free` models (or `openrouter/free`). If you put a paid model in it, a fallback to that model gets billed.
+Keep the normal model list to `:free` models. If you put a paid model in it, a fallback to that model gets billed. I'd also leave out `openrouter/free`: it picks a free model at random, and sometimes that's a 1.7B model that's far too small to summarize a few hundred messages.
 
-Free models come and go on OpenRouter. If the defaults stop working, pick new ones from [openrouter.ai/models?pricing=free](https://openrouter.ai/models?pricing=free).
+Free models come and go on OpenRouter, and popular ones get overloaded. If the defaults stop working, pick new ones from [openrouter.ai/models?pricing=free](https://openrouter.ai/models?pricing=free). When every model fails, the error says what went wrong with each one.
+
+Thinking (reasoning) is turned off for every request. Most free models think before answering by default, which made a digest take minutes and sometimes used up the whole reply on thinking. With it off, the default models answer a 430 message digest in 2 to 20 seconds.
 
 ## Free tier limits
 
-OpenRouter allows 20 requests a minute and 50 a day on free models, or 1000 a day once you've bought $10 of credits at some point. A normal digest is one request. Past 400 messages (matches plus the messages around them) it summarizes in batches and then merges them, so a 1000 message digest is 4 requests. The small line under each summary shows how many free requests you have left today.
+OpenRouter allows 20 requests a minute and 50 a day on free models, or 1000 a day once you've bought $10 of credits at some point. A normal digest is one request. Past 1000 messages (matches plus the messages around them) it summarizes in batches and then merges them, so a 2000 message digest is 3 requests. A model that fails and gets skipped still counts as a request. The small line under each summary shows how many free requests you have left today.
 
 ## How it works
 

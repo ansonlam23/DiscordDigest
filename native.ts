@@ -9,7 +9,8 @@
 import { IpcMainInvokeEvent } from "electron";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-const TIMEOUT_MS = 4 * 60 * 1000;
+// Free models answer a full digest in seconds when they're healthy, so a model this slow is stuck in a queue
+const TIMEOUT_MS = 2 * 60 * 1000;
 
 export interface CompletionResult {
     ok: boolean;
@@ -27,19 +28,26 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 // Tries each model in order until one answers. Free models get busy a lot, so the fallback matters.
 export async function complete(_: IpcMainInvokeEvent, apiKey: string, models: string[], system: string, prompt: string): Promise<CompletionResult> {
-    let failure = "There are no models set in the plugin settings.";
+    if (!models.length) return { ok: false, text: "There are no models set in the plugin settings." };
 
+    const failures: string[] = [];
     for (let i = 0; i < models.length; i++) {
         const isLast = i === models.length - 1;
         const attempt = await tryModel(apiKey, models[i], system, prompt, isLast);
 
         if (attempt.ok) return { ok: true, text: attempt.text, model: attempt.model };
         if (attempt.fatal) return { ok: false, text: attempt.text };
-        failure = attempt.text;
+        failures.push(attempt.text);
     }
 
-    if (models.length > 1) failure += `\n-# Tried ${models.join(", ")}`;
-    return { ok: false, text: failure };
+    if (failures.length === 1) return { ok: false, text: failures[0] };
+
+    // Say what went wrong with each one, since "busy" and "needs a privacy setting" have different fixes
+    return {
+        ok: false,
+        text: "None of the models answered:\n" + failures.map(f => `- ${f}`).join("\n")
+            + "\nTry again in a minute, or change the Models setting. Free ones that are up right now: https://openrouter.ai/models?pricing=free"
+    };
 }
 
 async function tryModel(apiKey: string, model: string, system: string, prompt: string, isLast: boolean): Promise<Attempt> {
@@ -49,7 +57,10 @@ async function tryModel(apiKey: string, model: string, system: string, prompt: s
             { role: "system", content: system },
             { role: "user", content: prompt }
         ],
-        temperature: 0.3
+        temperature: 0.3,
+        // Most free models "think" before answering by default. That's slow, and on a big prompt the thinking can eat
+        // the whole token budget and leave the answer empty. Summaries don't need it.
+        reasoning: { enabled: false }
     };
 
     try {
@@ -67,13 +78,17 @@ async function tryModel(apiKey: string, model: string, system: string, prompt: s
         // Provider errors sometimes come back as a 200 with an error object inside
         if (data?.error) return describeError(Number(data.error.code) || 500, data, model);
 
-        const text = data?.choices?.[0]?.message?.content?.trim();
-        if (!text) return { ok: false, text: `${model} sent back an empty reply. Try again, or put a different model first in the plugin settings.` };
+        const choice = data?.choices?.[0];
+        const text = choice?.message?.content?.trim();
+        if (!text) {
+            if (choice?.finish_reason === "length") return { ok: false, text: `${model} ran out of room before it finished answering.` };
+            return { ok: false, text: `${model} sent back an empty reply.` };
+        }
 
         return { ok: true, text, model: data.model ?? model };
     } catch (err) {
         if (err instanceof Error && err.name === "TimeoutError")
-            return { ok: false, fatal: true, text: `${model} took over 4 minutes to answer. Free models slow down when they're busy, so try again in a bit or switch models.` };
+            return { ok: false, text: `${model} didn't answer within 2 minutes, so it's probably stuck in a queue.` };
 
         return { ok: false, fatal: true, text: `Couldn't reach OpenRouter: ${String(err)}` };
     }
@@ -125,9 +140,13 @@ function describeError(status: number, data: any, model: string): Attempt {
         return { ok: false, fatal: true, text: "OpenRouter rejected the API key. Double-check it in the plugin settings." };
 
     if (status === 402)
-        return { ok: false, text: `OpenRouter wants credits for ${model}. Free models end in :free (or use openrouter/free).` };
+        return { ok: false, text: `${model} needs credits. Free models end in :free.` };
 
     if (status === 429) {
+        // The model's provider being swamped is a different problem from you hitting your own limits, and the next model fixes it
+        const raw = `${data?.error?.metadata?.raw ?? ""} ${data?.error?.metadata?.limit_source ?? ""}`;
+        if (/upstream/i.test(raw)) return { ok: false, text: `${model} is overloaded at its provider right now.` };
+
         let text = "OpenRouter is rate limiting you. Free models allow 20 requests a minute and 50 a day (1000 a day once you've bought $10 of credits).";
         if (detail) text += `\n> ${detail}`;
         // The daily cap covers every free model, so falling back won't help
@@ -135,7 +154,7 @@ function describeError(status: number, data: any, model: string): Attempt {
     }
 
     if (/data policy|privacy|training/i.test(detail))
-        return { ok: false, text: `OpenRouter: ${detail}\nFree models usually need the free-endpoint options turned on at https://openrouter.ai/settings/privacy` };
+        return { ok: false, text: `${model}: ${detail}. Free models usually need the free-endpoint options turned on at https://openrouter.ai/settings/privacy` };
 
     if (detail) return { ok: false, text: `OpenRouter error ${status} from ${model}: ${detail}` };
     return { ok: false, text: `OpenRouter error ${status} from ${model}` };

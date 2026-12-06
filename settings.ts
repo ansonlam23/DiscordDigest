@@ -7,8 +7,16 @@
 import { definePluginSettings } from "@api/Settings";
 import { OptionType } from "@utils/types";
 
-export const DEFAULT_MODELS = "google/gemma-4-31b-it:free, openrouter/free";
-export const DEFAULT_DEEP_MODELS = "nvidia/nemotron-3-ultra-550b-a55b:free, openrouter/free";
+// Picked in December 2026 by timing each free model on a 430 message digest (2 to 20 seconds each).
+// openrouter/free isn't on the list because it picks at random, sometimes a 1.7B model too small for this.
+export const DEFAULT_MODELS = "nvidia/nemotron-3.5-super-vl:free, baidu/ernie-5.5-flash-preview:free, nvidia/nemotron-3.5-lightning:free";
+export const DEFAULT_DEEP_MODELS = "nvidia/nemotron-3-ultra-550b-a55b:free, nvidia/nemotron-3.5-super-vl:free";
+const DEFAULT_BATCH_SIZE = 1000;
+
+// Old defaults that stopped working well. Settings still holding one of them get the new default instead.
+const RETIRED_MODELS = ["google/gemma-4-31b-it:free, openrouter/free"];
+const RETIRED_DEEP_MODELS = ["nvidia/nemotron-3-ultra-550b-a55b:free, openrouter/free"];
+const RETIRED_BATCH_SIZES = [400];
 
 export const settings = definePluginSettings({
     apiKey: {
@@ -21,7 +29,7 @@ export const settings = definePluginSettings({
     models: {
         type: OptionType.STRING,
         displayName: "Models",
-        description: "OpenRouter model IDs, comma separated. If one is busy or down, the next gets tried. Keep them all :free (or openrouter/free), since falling back to a paid model costs money.",
+        description: "OpenRouter model IDs, comma separated. If one is busy or down, the next gets tried. Keep them all :free, since falling back to a paid model costs money.",
         default: DEFAULT_MODELS
     },
     deepModels: {
@@ -64,7 +72,7 @@ export const settings = definePluginSettings({
         type: OptionType.NUMBER,
         displayName: "Messages per AI call",
         description: "Past this many messages, it summarizes in batches and then merges them, which uses up more of your free requests. Lower it if summaries come back cut off or confused.",
-        default: 400,
+        default: DEFAULT_BATCH_SIZE,
         isValid(value: number) {
             if (Number.isInteger(value) && value >= 50 && value <= 2000) return true;
             return "Pick a whole number from 50 to 2000";
@@ -87,4 +95,12 @@ function parseList(value: string, fallback: string) {
 export function modelList(deep: boolean) {
     if (deep) return parseList(settings.store.deepModels, DEFAULT_DEEP_MODELS);
     return parseList(settings.store.models, DEFAULT_MODELS);
+}
+
+// Runs on startup. Only touches settings still on an old default, never ones you changed yourself.
+export function migrateSettings() {
+    const { store } = settings;
+    if (RETIRED_MODELS.includes(store.models)) store.models = DEFAULT_MODELS;
+    if (RETIRED_DEEP_MODELS.includes(store.deepModels)) store.deepModels = DEFAULT_DEEP_MODELS;
+    if (RETIRED_BATCH_SIZES.includes(store.batchSize)) store.batchSize = DEFAULT_BATCH_SIZE;
 }
