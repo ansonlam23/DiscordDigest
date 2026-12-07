@@ -15,6 +15,7 @@ import { parseInline, parseMarkdown } from "../markdown";
 import { FoundMessage, groupConversations, isChatMessage, readableContent, toFoundMessage } from "../messages";
 import { clearSaved, deleteSaved, loadSaved, MAX_BYTES, MAX_SAVED, savedUsage,saveEntry } from "../saved";
 import { FetchError, searchGuild, searchTerms, splitTerms } from "../search";
+import { settings } from "../settings";
 import { Cancelled } from "../stop";
 import { digestTask, linkCitations, summarize, SummaryError } from "../summarize";
 import { isFiller, trimMessages } from "../trim";
@@ -678,6 +679,21 @@ await test("linkCitations", () => {
         "- c [#3](https://discord.com/channels/G/777/9002) [#4](https://discord.com/channels/G/777/9003)\n" +
         "- d \n" +
         "- e [#2](already)");
+});
+
+// The settings page hands isValid the text from the box, so "20" has to count as 20
+await test("number settings accept typed text", () => {
+    const pages = settings.def.maxPages.isValid;
+    assert.equal(pages("20"), true);
+    assert.equal(pages(20), true);
+    assert.equal(pages("40"), true);
+    assert.equal(pages("41"), "Pick a whole number from 1 to 40");
+    assert.equal(pages("0"), "Pick a whole number from 1 to 40");
+    assert.equal(pages("2.5"), "Pick a whole number from 1 to 40");
+    assert.equal(pages(""), "Pick a whole number from 1 to 40");
+    assert.equal(settings.def.contextMessages.isValid("0"), true);
+    assert.equal(settings.def.contextSpots.isValid("30"), true);
+    assert.equal(settings.def.batchSize.isValid("1500"), true);
 });
 
 console.log(`\n${passed} passed`);

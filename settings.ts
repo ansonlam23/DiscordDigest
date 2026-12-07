@@ -18,6 +18,15 @@ const RETIRED_MODELS = ["google/gemma-4-31b-it:free, openrouter/free"];
 const RETIRED_DEEP_MODELS = ["nvidia/nemotron-3-ultra-550b-a55b:free, openrouter/free"];
 const RETIRED_BATCH_SIZES = [400];
 
+// The settings page passes isValid the text in the box ("20"), not a number, so convert before checking
+export function wholeNumber(min: number, max: number) {
+    return (value: string | number) => {
+        const n = Number(value);
+        if (value !== "" && Number.isInteger(n) && n >= min && n <= max) return true;
+        return `Pick a whole number from ${min} to ${max}`;
+    };
+}
+
 export interface PanelRect {
     x: number;
     y: number;
@@ -50,40 +59,28 @@ export const settings = definePluginSettings({
         displayName: "Max search pages",
         description: "How many pages of search results /digest pulls. Each page is 25 messages.",
         default: 8,
-        isValid(value: number) {
-            if (Number.isInteger(value) && value >= 1 && value <= 40) return true;
-            return "Pick a whole number from 1 to 40";
-        }
+        isValid: wholeNumber(1, 40)
     },
     contextMessages: {
         type: OptionType.NUMBER,
         displayName: "Surrounding messages",
         description: "/digest also reads this many messages before and after each match, so it catches replies like \"yeah it's on the 5th\" that don't repeat your search words. 0 turns it off.",
         default: 10,
-        isValid(value: number) {
-            if (Number.isInteger(value) && value >= 0 && value <= 50) return true;
-            return "Pick a whole number from 0 to 50";
-        }
+        isValid: wholeNumber(0, 50)
     },
     contextSpots: {
         type: OptionType.NUMBER,
         displayName: "Spots to read around",
         description: "The most matches /digest reads around, newest first. Matches close together share one spot. Each spot is one request to Discord, about a second apart.",
         default: 15,
-        isValid(value: number) {
-            if (Number.isInteger(value) && value >= 1 && value <= 50) return true;
-            return "Pick a whole number from 1 to 50";
-        }
+        isValid: wholeNumber(1, 50)
     },
     batchSize: {
         type: OptionType.NUMBER,
         displayName: "Messages per AI call",
         description: "Past this many messages, it summarizes in batches and then merges them, which uses up more of your free requests. Lower it if summaries come back cut off or confused.",
         default: DEFAULT_BATCH_SIZE,
-        isValid(value: number) {
-            if (Number.isInteger(value) && value >= 50 && value <= 2000) return true;
-            return "Pick a whole number from 50 to 2000";
-        }
+        isValid: wholeNumber(50, 2000)
     },
     // Where you left the panel. Not shown in the settings page; it's saved when you drag or resize.
     panelRect: {

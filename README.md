@@ -112,6 +112,8 @@ Summarizes the latest messages in the current channel. Works in DMs too.
 
 ## Settings
 
+The gear in the panel's header opens these. You can also get there through Settings > Vencord > Plugins > DiscordDigest.
+
 | Setting | Default | Notes |
 | --- | --- | --- |
 | OpenRouter API key | empty | Stored in your local Vencord settings file. If you use Vencord's cloud settings sync, it goes along with the rest of your settings. |

@@ -16,7 +16,7 @@ import { splitTerms } from "../search";
 import { PanelRect, settings } from "../settings";
 import { linkCitations } from "../summarize";
 import { forgetVariant, knownVariants } from "../variants";
-import { BackIcon, ChevronIcon, CloseIcon, CopyIcon, DigestIcon, HistoryIcon, MinimizeIcon, PlusIcon, RefreshIcon, SendIcon, TrashIcon } from "./icons";
+import { BackIcon, ChevronIcon, CloseIcon, CopyIcon, DigestIcon, HistoryIcon, MinimizeIcon, PlusIcon, RefreshIcon, SendIcon, SettingsIcon, TrashIcon } from "./icons";
 import { Markdown } from "./Markdown";
 import { activeEntry, askFollowUp, cancelRun, clearHistory, clearNotice, closePanel, collapsePanel, deleteEntry, emit, Entry, jumpToCitation, openPanel, refreshEntry, retryEntry, retryTurn, runningEntry, showEntry, showView, startCatchup, startDigest, state, Turn, useDigestState } from "./state";
 
@@ -108,6 +108,10 @@ function Spinner() {
     return <span className="vc-digest-spinner" aria-hidden="true" />;
 }
 
+function openSettings() {
+    if (plugins.DiscordDigest) openPluginModal(plugins.DiscordDigest);
+}
+
 function IconButton({ label, onClick, children, disabled }: { label: string; onClick(): void; children: React.ReactNode; disabled?: boolean; }) {
     return (
         <button type="button" className="vc-digest-icon-button" title={label} aria-label={label} onClick={onClick} disabled={disabled}>
@@ -176,6 +180,7 @@ export function Panel() {
                 <div className="vc-digest-header-actions">
                     <IconButton label="New search" onClick={() => showView("new")}><PlusIcon /></IconButton>
                     <IconButton label={historyLabel} onClick={() => showView("history")}><HistoryIcon /></IconButton>
+                    <IconButton label="Settings" onClick={openSettings}><SettingsIcon /></IconButton>
                     <IconButton label="Collapse" onClick={collapsePanel}><MinimizeIcon /></IconButton>
                     <IconButton label="Close" onClick={closePanel}><CloseIcon /></IconButton>
                 </div>
@@ -251,7 +256,7 @@ function NewSearch() {
                 <div className="vc-digest-notice">
                     <span>{state.notice}</span>
                     {state.needsKey && plugins.DiscordDigest && (
-                        <button type="button" className="vc-digest-button vc-digest-button-small" onClick={() => openPluginModal(plugins.DiscordDigest)}>
+                        <button type="button" className="vc-digest-button vc-digest-button-small" onClick={openSettings}>
                             Open settings
                         </button>
                     )}
