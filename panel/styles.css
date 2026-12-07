@@ -444,6 +444,38 @@
     min-width: 8px;
 }
 
+.vc-digest-md-table-wrap {
+    margin: 6px 0;
+    overflow-x: auto;
+}
+
+.vc-digest-md-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.vc-digest-md-table th,
+.vc-digest-md-table td {
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--dd-border);
+    text-align: left;
+    vertical-align: top;
+
+    /* "anywhere" would let the table squeeze columns down to one letter wide */
+    overflow-wrap: break-word;
+}
+
+.vc-digest-md-table th {
+    color: var(--dd-strong);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.vc-digest-md-table tr > :first-child {
+    padding-left: 0;
+}
+
 .vc-digest-md a {
     color: var(--text-link, #00a8fc);
 }
@@ -477,6 +509,17 @@
     font-weight: 600;
     vertical-align: 1px;
     cursor: pointer;
+    position: relative;
+}
+
+/* Invisible, but still part of the text when you select and copy */
+.vc-digest-copy-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
 }
 
 .vc-digest-cite:hover {

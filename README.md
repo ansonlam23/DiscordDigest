@@ -66,6 +66,7 @@ Open it with the magnifying glass button next to the GIF and emoji buttons, or w
 - **Progress** shows as it goes (searching, matches per alternative, reading around them, summarizing), with a Cancel button.
 - **Citations** like [3] are clickable. Clicking one jumps the chat to that message and leaves the panel open, and hovering shows a preview.
 - **Follow-up questions** go in the box under the summary. They reuse the messages already found, so they cost one model request and no Discord requests.
+- **Comparisons** come back as a table when you ask for one ("compare X vs Y", "put it in a chart"), with the sources in the last column.
 - **History** saves your digests on this computer, so they're still there after a restart, follow-ups and clickable citations included. See [Saved history](#saved-history).
 - **Refresh** looks for messages posted since you last checked and updates the summary with just those. When nothing's new, it says so and doesn't use a model request.
 - **Copy** puts the summary on your clipboard with the citations turned into message links, ready to paste somewhere.

@@ -17,9 +17,11 @@ const REPLY_QUOTE_CHARS = 150;
 
 const SYSTEM_PROMPT = "You read messages pulled from Discord and tell the user what people said. "
     + "Only use what's in the messages and never make up details. "
-    + "Write for Discord: short bullets, bold used sparingly, no tables, no headings bigger than ###.";
+    + "Write for a narrow side panel: short bullets, bold used sparingly, no headings bigger than ###. "
+    + "When the user asks to compare things, or asks for a chart or table, use a markdown table instead: one row per thing, "
+    + "two to four short columns, and a plain verdict like \"slightly prefer X\" rather than a score.";
 
-const CITE_INSTRUCTIONS = "After each bullet, cite the messages it's based on by their number, like [#4] or [#4][#9]. "
+const CITE_INSTRUCTIONS = "After each bullet, or in the last column of each table row, cite the messages it's based on by their number, like [#4] or [#4][#9]. "
     + "Only cite numbers you were actually given, and keep it to the two or three most useful ones per bullet.";
 
 export class SummaryError extends Error { }
@@ -50,7 +52,7 @@ export function digestTask(question: string) {
         return `Answer this question: "${question}"\n`
             + "- Use only what's in the messages. If they don't answer it, say so plainly.\n"
             + "- Include dates, and when newer messages disagree with older ones, go with the newer ones but mention the conflict.\n"
-            + "- Keep it to short bullets.";
+            + "- Keep it to short bullets, or a table if the question asks for a comparison, chart or table.";
     }
 
     return "Summarize what people said. Cover whichever of these the messages actually support, and skip the rest:\n"

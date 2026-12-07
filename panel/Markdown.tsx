@@ -31,8 +31,9 @@ function renderInline(nodes: Inline[], cites: Citations): React.ReactNode[] {
                 return (
                     <span key={i} className="vc-digest-cites">
                         {node.numbers.filter(n => cites.describe(n)).map(n => (
+                            // The hidden brackets make selected text copy as "[#4][#9]" instead of "49"
                             <button key={n} type="button" className="vc-digest-cite" title={cites.describe(n)} onClick={() => cites.jump(n)}>
-                                {n}
+                                <span className="vc-digest-copy-only">[#</span>{n}<span className="vc-digest-copy-only">]</span>
                             </button>
                         ))}
                     </span>
@@ -51,6 +52,22 @@ function renderBlock(block: Block, i: number, cites: Citations) {
             return <blockquote key={i} className="vc-digest-md-quote">{renderInline(block.children, cites)}</blockquote>;
         case "paragraph":
             return <p key={i} className="vc-digest-md-p">{renderInline(block.children, cites)}</p>;
+        case "table":
+            // Wrapped so a wide table scrolls sideways instead of stretching the panel
+            return (
+                <div key={i} className="vc-digest-md-table-wrap">
+                    <table className="vc-digest-md-table">
+                        <thead>
+                            <tr>{block.header.map((cell, j) => <th key={j}>{renderInline(cell, cites)}</th>)}</tr>
+                        </thead>
+                        <tbody>
+                            {block.rows.map((row, j) => (
+                                <tr key={j}>{row.map((cell, k) => <td key={k}>{renderInline(cell, cites)}</td>)}</tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            );
         case "list":
             return (
                 <ul key={i} className="vc-digest-md-list">

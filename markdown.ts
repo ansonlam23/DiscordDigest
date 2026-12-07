@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Just enough markdown for what the models send back: bullets, bold, headings, links, and [#4] citations.
+// Just enough markdown for what the models send back: bullets, bold, headings, links, tables, and [#4] citations.
 // Parsing is kept separate from rendering so it can be tested without React.
 
 export type Inline =
@@ -27,17 +27,60 @@ export type Block =
     | { type: "paragraph"; children: Inline[]; }
     | { type: "subtext"; children: Inline[]; }
     | { type: "quote"; children: Inline[]; }
-    | { type: "list"; items: ListItem[]; };
+    | { type: "list"; items: ListItem[]; }
+    | TableBlock;
+
+export interface TableBlock {
+    type: "table";
+    header: Inline[][];
+    // Each row has exactly as many cells as the header
+    rows: Inline[][][];
+}
 
 const LIST_ITEM = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
 const MAX_DEPTH = 3;
+// The |---|:---:| line under a table's header
+const TABLE_DIVIDER = /^\|?[\s:|-]*-[\s:|-]*$/;
+
+function isTableRow(line: string) {
+    return line.trim().startsWith("|");
+}
+
+// Splits "| a | b \| c |" into cells, leaving escaped pipes alone, and pads or cuts it to the header's width
+function tableCells(line: string, width?: number): Inline[][] {
+    const inner = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+    const cells = inner.split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g, "|"));
+    if (width !== undefined) {
+        while (cells.length < width) cells.push("");
+        cells.length = width;
+    }
+    return cells.map(cell => parseInline(cell));
+}
 
 export function parseMarkdown(text: string): Block[] {
     const blocks: Block[] = [];
+    const lines = text.split("\n");
     let list: ListItem[] | null = null;
+    let table: TableBlock | null = null;
 
-    for (const raw of text.split("\n")) {
-        const line = raw.trimEnd();
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trimEnd();
+
+        if (table && isTableRow(line)) {
+            table.rows.push(tableCells(line, table.header.length));
+            continue;
+        }
+        table = null;
+
+        // A table needs its divider line, otherwise a stray "|" is just text
+        const next = lines[i + 1] ?? "";
+        if (isTableRow(line) && next.includes("|") && TABLE_DIVIDER.test(next.trim())) {
+            list = null;
+            table = { type: "table", header: tableCells(line), rows: [] };
+            blocks.push(table);
+            i++;
+            continue;
+        }
 
         const item = line.match(LIST_ITEM);
         if (item) {

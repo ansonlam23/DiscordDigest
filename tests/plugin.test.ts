@@ -356,6 +356,37 @@ await test("parseInline: bold, citations, links, code, italics", () => {
     ]);
 });
 
+await test("parseMarkdown: tables with citations, ragged rows and escaped pipes", () => {
+    const text = "### Compared\n"
+        + "| Option | People prefer | Sources |\n"
+        + "|---|:---:|---|\n"
+        + "| Fall fair | **Fall**, slightly | [#2][#7] |\n"
+        + "| Spring fair | Spring \\| fewer people |\n"
+        + "| Virtual fair | In person | [#1] | extra |\n"
+        + "\n- after the table";
+    const blocks = parseMarkdown(text);
+    assert.deepEqual(blocks.map(b => b.type), ["heading", "table", "list"]);
+    const table = blocks[1];
+    if (table.type !== "table") throw new Error("expected a table");
+    assert.deepEqual(table.header.map(c => c.map(n => n.type === "text" && n.text)), [["Option"], ["People prefer"], ["Sources"]]);
+    assert.equal(table.rows.length, 3);
+    assert.deepEqual(table.rows[0][1], [{ type: "bold", children: [{ type: "text", text: "Fall" }] }, { type: "text", text: ", slightly" }]);
+    assert.deepEqual(table.rows[0][2], [{ type: "cite", numbers: [2] }, { type: "cite", numbers: [7] }]);
+    // Escaped pipe stays in the cell, missing cells come back empty, extra ones get dropped
+    assert.deepEqual(table.rows[1][1], [{ type: "text", text: "Spring | fewer people" }]);
+    assert.deepEqual(table.rows[1][2], []);
+    assert.equal(table.rows[2].length, 3);
+});
+
+await test("parseMarkdown: a line with pipes but no divider stays text", () => {
+    assert.deepEqual(parseMarkdown("| not a table |\nnext line").map(b => b.type), ["paragraph", "paragraph"]);
+});
+
+await test("a question asking for a comparison is allowed a table", () => {
+    assert.match(digestTask("compare the fall and spring career fairs"), /table if the question asks for a comparison, chart or table/);
+    assert.doesNotMatch(digestTask(""), /table/);
+});
+
 await test("parseMarkdown: headings, nested and numbered lists, subtext, quotes", () => {
     const blocks = parseMarkdown("### Dates\n- Fair is Nov 5 [#1]\n  - doors at 10\n1. Bring resumes\n\nPlain line\n-# small print\n> quoted");
     assert.deepEqual(blocks.map(b => b.type), ["heading", "list", "paragraph", "subtext", "quote"]);
